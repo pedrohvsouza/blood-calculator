@@ -19,12 +19,31 @@ pub extern service Sys {
     fn trim(keep: u64) -> i32 = "malloc_trim";
     fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create";
     fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate";
-    fn mmap(at: u64, size: u64, access: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
-    fn munmap(at: u64, size: u64) -> i32 = "munmap";
+    fn madvise(at: u64, size: u64, how: i32) -> i32 = "madvise";
     fn clock(which: i32, @ptr mut t: [i64]) -> i32 = "clock_gettime";
     fn setlocale(category: i32, name: std.ffi.CStr) -> std.ffi.CStr = "setlocale";
     fn calloc(n: u64, size: u64) -> u64 = "calloc";
     fn free(p: u64) = "free";
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair";
+    fn fcntl(fd: i32, what: i32, how: i32) -> i32 = "fcntl";
+    fn dup_to(from: i32, to: i32) -> i32 = "dup2";
+    fn fork() -> i32 = "fork";
+    fn execvp(program: std.ffi.CStr, args: u64) -> i32 = "execvp";
+    fn leave(status: i32) = "_exit";
+    fn strdup(s: std.ffi.CStr) -> u64 = "strdup";
+    fn getenv(name: std.ffi.CStr) -> Option<std.ffi.CStr> = "getenv";
+    fn open(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "open";
+    fn access(path: std.ffi.CStr, how: i32) -> i32 = "access";
+    fn readlink(path: std.ffi.CStr, @ptr mut to: [u8], n: u64) -> i64 = "readlink";
+    fn mkdir(path: std.ffi.CStr, mode: u32) -> i32 = "mkdir";
+    fn rename(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "rename";
+    fn langinfo(item: i32) -> std.ffi.CStr = "nl_langinfo";
+    fn bindtextdomain(domain: std.ffi.CStr, dir: std.ffi.CStr) -> std.ffi.CStr = "bindtextdomain";
+    fn bind_codeset(domain: std.ffi.CStr, codeset: std.ffi.CStr) -> std.ffi.CStr = "bind_textdomain_codeset";
+    fn collate(a: std.ffi.CStr, b: std.ffi.CStr) -> i32 = "strcoll";
+    fn strftime(@ptr mut to: [u8], room: u64, how: std.ffi.CStr, @ptr when: [i32]) -> u64 = "strftime";
+    /// Fill bytes; returns where they are.
+    fn poke_at(@ptr mut to: [u8], with: i32, n: u64) -> u64 = "memset";
     /// Copy bytes to an address.
     fn poke(to: u64, bytes: [u8]) -> u64 = "memcpy";
     /// Copy bytes from an address.
@@ -34,14 +53,14 @@ pub extern service Sys {
 /// The connection. Objects are the protocol's numbers; 1 is the display.
 pub struct Wire {
     pub fd: i32
-    out: Vec<u8> = []
+    pub out: Vec<u8> = []
     out_fds: Vec<i32> = []
     input: Vec<u8> = []
     pub in_fds: Vec<i32> = []
     last: u32 = 1
     spare: Vec<u32> = []
     /// Zeroed memory for `msghdr` (at 0), `iovec` (64), `pollfd` (96), control (128) and data (512).
-    pub mem: u64
+    mem: u64 = 0
 }
 
 /// An event: who it comes from, which it is, and its arguments, read in order.
@@ -74,7 +93,24 @@ pub fn join_socket(path: str, hidden: bool) -> i32 needs { Sys } {
 pub fn Wire.open(path: str) -> Option<Wire> needs { Sys } {
     let fd = join_socket(path, false)
     if fd < 0 { return .None }
-    .Some(Wire { fd, mem: Sys.calloc(1, 512 + ROOM) })
+    .Some(Wire.over(fd))
+}
+
+pub fn Wire.over(fd: i32) -> Wire { Wire { fd } }
+
+pub fn Wire.close(mut w: Wire) needs { Sys } {
+    for f in w.out_fds { let _ = Sys.close(f) }
+    w.out_fds = []
+    if w.fd >= 0 { let _ = Sys.close(w.fd) }
+    w.fd = -1
+    w.lean()
+}
+
+/// Give back the room for messages, until the next one.
+pub fn Wire.lean(mut w: Wire) needs { Sys } {
+    if w.mem != 0 { Sys.free(w.mem) }
+    w.mem = 0
+    w.input = w.input.clone()
 }
 
 pub fn Wire.id(mut w: Wire) -> u32 {
@@ -116,7 +152,8 @@ priv fn put_u64(mut b: Vec<u8>, x: u64) {
 }
 
 /// `msghdr` over the data and control areas.
-priv fn header(w: Wire, size: u64, control: u64) needs { Sys } {
+priv fn header(mut w: Wire, size: u64, control: u64) needs { Sys } {
+    if w.mem == 0 { w.mem = Sys.calloc(1, 512 + ROOM) }
     let h: Vec<u8> = []
     for x in [0u64, 0, w.mem + 64, 1, if control > 0 { w.mem + 128 } else { 0 }, control, 0] { put_u64(mut h, x) }
     let _ = Sys.poke(w.mem, h)
@@ -129,6 +166,7 @@ priv fn header(w: Wire, size: u64, control: u64) needs { Sys } {
 /// Send what is queued. `false` when the connection is gone.
 pub fn Wire.flush(mut w: Wire) -> bool needs { Sys } {
     let at: u64 = 0
+    if w.mem == 0 && w.out.len() > 0 { w.mem = Sys.calloc(1, 512 + ROOM) }
     while at < w.out.len() {
         let n = std.num.min(w.out.len() - at, ROOM)
         let _ = Sys.poke(w.mem + 512, w.out[at..at + n])
@@ -144,7 +182,7 @@ pub fn Wire.flush(mut w: Wire) -> bool needs { Sys } {
             control = c.len()
             let _ = Sys.poke(w.mem + 128, c)
         }
-        header(w, n, control)
+        header(mut w, n, control)
         // MSG_NOSIGNAL.
         let sent = Sys.sendmsg(w.fd, w.mem, 0x4000)
         if sent <= 0 { return false }
@@ -156,9 +194,12 @@ pub fn Wire.flush(mut w: Wire) -> bool needs { Sys } {
     true
 }
 
+/// Another descriptor for the same file: F_DUPFD_CLOEXEC.
+pub fn twin(fd: i32) -> i32 needs { Sys } { Sys.fcntl(fd, 1030, 0) }
+
 /// Wait until one of some descriptors has something to say, at most `ms` (< 0 for ever). Returns
-/// for each whether it has.
-pub fn wait_for(fds: [i32], ms: i32) -> Vec<bool> needs { Sys } {
+/// for each whether it has. `lean` for a wait that may be long, with as little memory as can be.
+pub fn wait_for(fds: [i32], ms: i32, lean: bool) -> Vec<bool> needs { Sys } {
     let p: Vec<u8> = []
     for fd in fds {
         p.push_u32_le(fd.to_u32())
@@ -166,7 +207,7 @@ pub fn wait_for(fds: [i32], ms: i32) -> Vec<bool> needs { Sys } {
     }
     let at = Sys.calloc(fds.len(), 8)
     let _ = Sys.poke(at, p)
-    let n = Sys.poll(at, fds.len(), ms)
+    let n = if lean { poll_lean(at, fds.len(), ms) } else { Sys.poll(at, fds.len(), ms) }
     let out: Vec<bool> = []
     for i in 0..fds.len() {
         let r: [u8; 8] = [0; 8]
@@ -179,7 +220,7 @@ pub fn wait_for(fds: [i32], ms: i32) -> Vec<bool> needs { Sys } {
 
 /// Take in what has arrived. `false` when the connection is gone.
 pub fn Wire.receive(mut w: Wire) -> bool needs { Sys } {
-    header(w, ROOM, 256)
+    header(mut w, ROOM, 256)
     // MSG_CMSG_CLOEXEC.
     let n = Sys.recvmsg(w.fd, w.mem, 0x40000000)
     if n <= 0 { return false }

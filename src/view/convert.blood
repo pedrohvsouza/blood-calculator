@@ -31,7 +31,7 @@ priv fn base_on(c: Conv, side: u64) -> i64 {
 // ---- categories and units ------------------------------------------------------------------
 
 /// Choose a category, with the units last used in it.
-pub fn Face.set_category(mut v: Face, kind: u64) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.set_category(mut v: Face, kind: u64) needs { Mpc, Intl, Sys, std.mem.Arena } {
     v.conv.kind = kind
     v.set.category = CATEGORIES[kind].name.clone()
     if v.conv.is("currency") { v.asks.push(.Rates) }
@@ -42,7 +42,7 @@ pub fn Face.set_category(mut v: Face, kind: u64) needs { Mpc, Intl, Glib, std.me
 }
 
 /// List the units of the category, currencies as the preferences ask.
-pub fn Face.list_units(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.list_units(mut v: Face) needs { Mpc, Intl, Sys, std.mem.Arena } {
     let titles: Vec<str> = []
     let rows: Vec<u64> = []
     let currency = v.conv.is("currency")
@@ -77,7 +77,7 @@ pub fn Face.list_units(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
     v.conv.titles = titles
 }
 
-priv fn comes_before(set: Settings, row: u64, title: str, other: u64, rival: str) -> bool needs { Glib, std.mem.Arena } {
+priv fn comes_before(set: Settings, row: u64, title: str, other: u64, rival: str) -> bool needs { Sys, std.mem.Arena } {
     let liked = among(set.favorites, UNITS[row].name)
     if liked != among(set.favorites, UNITS[other].name) { return liked }
     if set.currency == CurrencyStyle.Name { return collate(title, rival) < 0 }
@@ -85,7 +85,7 @@ priv fn comes_before(set: Settings, row: u64, title: str, other: u64, rival: str
 }
 
 /// The categories by title, and their rows.
-pub fn kinds_by_title() -> (Vec<str>, Vec<u64>) needs { Intl, Glib, std.mem.Arena } {
+pub fn kinds_by_title() -> (Vec<str>, Vec<u64>) needs { Intl, Sys, std.mem.Arena } {
     let titles: Vec<str> = []
     let order: Vec<u64> = []
     for i in 0..CATEGORIES.len() {
@@ -260,7 +260,7 @@ pub fn Face.convert_act(mut v: Face, name: str, arg: str) -> bool needs { Mpc, I
 }
 
 /// Follow a change of number format or of exchange rates.
-pub fn Face.refresh_converter(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.refresh_converter(mut v: Face) needs { Mpc, Intl, Sys, std.mem.Arena } {
     if v.mode != Mode.Conversion { return }
     if v.conv.is("currency") {
         v.list_units()
@@ -324,7 +324,7 @@ pub fn Face.convert_key(mut v: Face, pressed: u32, scalar: u32, held: u32) -> bo
 // ---- drawing -------------------------------------------------------------------------------
 
 /// A button that shows what is chosen, and opens the choices.
-priv fn selector(mut v: Face, mut p: Painter, name: str, title: str, x: f64, y: f64, room: f64) needs { Draw, Sys, std.mem.Arena } {
+priv fn selector(mut v: Face, mut p: Painter, name: str, title: str, x: f64, y: f64, room: f64) needs { Sys, std.mem.Arena } {
     let shown = fitted(mut p, title, room - 42.0, EM, BOLD)
     let w = std.f64.ceil(p.text(shown, 0.0, 0.0, EM, BOLD, true)) + 42.0
     let how = v.touch("choose", name, "", x, y, w, 34.0)
@@ -334,12 +334,12 @@ priv fn selector(mut v: Face, mut p: Painter, name: str, title: str, x: f64, y: 
         p.round(x, y, w, 34.0, 9.0)
     }
     p.fg(1.0)
-    let _ = p.text(shown, x + 10.0, y + 7.0 + BASE, EM, BOLD, false)
+    p.write(shown, x + 10.0, y + 7.0 + BASE, EM, BOLD)
     p.icon("pan-down", x + w - 26.0, y + 9.0, 16.0, false)
-    v.ring(p, "choose", name, x, y, w, 34.0, 9.0)
+    v.ring(mut p, "choose", name, x, y, w, 34.0, 9.0)
 }
 
-pub fn Face.draw_converter(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, h: f64, card: bool, active: bool) needs { Draw, Sys, Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.draw_converter(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, h: f64, card: bool, active: bool) needs { Sys, Mpc, Intl, std.mem.Arena } {
     p.ink(p.look.amount, 1.0)
     p.corners(x, y, w, h, if card { 12.0 } else { 0.0 }, if card { 12.0 } else { 0.0 })
     selector(mut v, mut p, "kind", intl(CATEGORIES[v.conv.kind].title), x + 12.0, y + 12.0, w - 24.0)
@@ -370,11 +370,11 @@ pub fn Face.draw_converter(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, 
         if caret < slide { slide = caret }
         if !here && width_to(mut p, text, text.len(), .None, size, BOLD) <= room { slide = 0.0 }
         v.conv.field[side].slide = slide
-        Draw.save(p.c)
-        Draw.rect(p.c, x + 21.0, at, room + 2.0, 35.0)
-        Draw.clip(p.c)
+        p.save()
+        p.rect(x + 21.0, at, room + 2.0, 35.0)
+        p.clip()
         edited(mut p, text, cursor, if here { anchor } else { cursor }, .None, x + 22.0 - slide, at + 27.8, size, BOLD, false, here && active && v.caret && v.busy && v.layers.is_empty())
-        Draw.restore(p.c)
+        p.restore()
         v.spots.push(Spot { x: x + 12.0, y: at, w: w - 24.0, h: 35.0, act: "text", arg: if side == 0 { "from" } else { "to" }, tip: "", size, font: BOLD, left: x + 22.0 - slide })
         let title = ""
         for i in 0..v.conv.rows.len() { if v.conv.rows[i] == v.conv.unit[side] { title = v.conv.titles[i].clone() } }
@@ -383,7 +383,7 @@ pub fn Face.draw_converter(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, 
 }
 
 /// The button that suits the unit being typed in: ° ′ ″, π, a sign, or the rates' details.
-pub fn Face.unit_button(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, h: f64) needs { Draw, Sys, Intl, std.mem.Arena } {
+pub fn Face.unit_button(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, h: f64) needs { Sys, Intl, std.mem.Arena } {
     let unit = UNITS[v.conv.unit[v.conv.side]].name.clone()
     let angle = v.conv.is("angle")
     let (text, tip, act, arg) = if angle && (unit == "degree" || unit == "dms") {

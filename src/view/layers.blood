@@ -34,7 +34,7 @@ pub fn is_dialog(name: str) -> bool {
     }
 }
 
-pub fn Face.draw_layer(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, Sys, Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.draw_layer(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Sys, Mpc, Intl, std.mem.Arena } {
     let name = v.layers[i].name.clone()
     // Whatever is behind only closes it.
     v.spots.push(Spot { x: 0.0, y: 0.0, w: v.w, h: v.h, act: if is_dialog(name) { "" } else { "dismiss" }, arg: "", tip: "" })
@@ -62,7 +62,7 @@ pub fn Face.draw_layer(mut v: Face, mut p: Painter, i: u64, active: bool) needs 
 
 /// The box of a popover `w` by `h`, hanging from its layer's button, with an arrow if `tail`.
 /// Returns where its contents go.
-priv fn popover(mut v: Face, p: Painter, i: u64, w: f64, h: f64, up: bool, tail: bool) -> Box needs { Draw } {
+priv fn popover(mut v: Face, mut p: Painter, i: u64, w: f64, h: f64, up: bool, tail: bool) -> Box {
     let at = v.layers[i].at
     // A list of choices hangs from its button's left edge.
     let list = v.layers[i].name == "pick"
@@ -79,29 +79,29 @@ priv fn popover(mut v: Face, p: Painter, i: u64, w: f64, h: f64, up: bool, tail:
     p.ink(edge, 1.0)
     p.round(x, y, w + 2.0, h + 2.0, 15.0)
     let middle = std.f64.clamp(at, x + 27.0, x + w - 25.0)
-    if tail { arrow(p, middle, base, tip, side, 0.0) }
+    if tail { arrow(mut p, middle, base, tip, side, 0.0) }
     p.ink(p.look.popover, 1.0)
     p.round(x + 1.0, y + 1.0, w, h, 14.0)
-    if tail { arrow(p, middle, base, tip, side, 1.0) }
+    if tail { arrow(mut p, middle, base, tip, side, 1.0) }
     // A press inside is not one outside.
     v.spots.push(Spot { x, y, w: w + 2.0, h: h + 2.0, act: "", arg: "", tip: "" })
     Box { x: x + 1.0, y: y + 1.0, w, h }
 }
 
 /// The arrow of a popover, `inset` pixels inside its outline.
-priv fn arrow(p: Painter, x: f64, base: f64, tip: f64, side: f64, inset: f64) needs { Draw } {
+priv fn arrow(mut p: Painter, x: f64, base: f64, tip: f64, side: f64, inset: f64) {
     let in_base = base + side * (1.0 + inset * 0.5)
     let in_tip = tip + side * inset * 1.4
-    Draw.move_to(p.c, x - 12.0 + inset * 0.4, in_base)
-    Draw.line_to(p.c, x - 2.0, in_tip + side * 1.2)
-    Draw.curve_to(p.c, x - 1.0, in_tip, x + 1.0, in_tip, x + 2.0, in_tip + side * 1.2)
-    Draw.line_to(p.c, x + 12.0 - inset * 0.4, in_base)
-    Draw.close(p.c)
-    Draw.fill(p.c)
+    p.move_to(x - 12.0 + inset * 0.4, in_base)
+    p.line_to(x - 2.0, in_tip + side * 1.2)
+    p.curve_to(x - 1.0, in_tip, x + 1.0, in_tip, x + 2.0, in_tip + side * 1.2)
+    p.line_to(x + 12.0 - inset * 0.4, in_base)
+    p.close()
+    p.pour()
 }
 
 /// A row in a popover: what the pointer does to it.
-priv fn row(mut v: Face, p: Painter, act: str, arg: str, x: f64, y: f64, w: f64, h: f64) needs { Draw } {
+priv fn row(mut v: Face, mut p: Painter, act: str, arg: str, x: f64, y: f64, w: f64, h: f64) {
     let how = v.touch(act, arg, "", x, y, w, h)
     if how > 0 || v.focus == "$act|$arg" {
         p.fg(if how == 2 { 0.19 } else { 0.1 })
@@ -157,7 +157,7 @@ priv fn menu_lines(v: Face, name: str) -> Vec<Line> needs { Intl } {
     out
 }
 
-priv fn menu(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.mem.Arena } {
+priv fn menu(mut v: Face, mut p: Painter, i: u64) needs { Sys, Intl, std.mem.Arena } {
     let name = v.layers[i].name.clone()
     let lines = menu_lines(v, name)
     let marks = name == "mode" || name == "main"
@@ -170,7 +170,7 @@ priv fn menu(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.m
         tall += if l.kind == 1 { 13.0 } else if l.kind == 2 { 27.0 } else { 32.0 }
     }
     let up = name == "base" || name == "word_size"
-    let b = popover(mut v, p, i, wide + 12.0, tall, up, name != "edit")
+    let b = popover(mut v, mut p, i, wide + 12.0, tall, up, name != "edit")
     let y = b.y + 6.0
     for l in lines {
         if l.kind == 1 {
@@ -181,11 +181,11 @@ priv fn menu(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.m
         }
         if l.kind == 2 {
             p.fg(p.look.dim)
-            let _ = p.text(l.text, b.x + 38.0, y + 4.0 + BASE, EM, BOLD, false)
+            p.write(l.text, b.x + 38.0, y + 4.0 + BASE, EM, BOLD)
             y += 27.0
             continue
         }
-        row(mut v, p, l.act, l.arg, b.x + 6.0, y, wide, 32.0)
+        row(mut v, mut p, l.act, l.arg, b.x + 6.0, y, wide, 32.0)
         if l.kind > 2 {
             p.fg(if p.look.contrast { 0.8 } else { 0.3 })
             p.outline(b.x + 16.0, y + 7.0, 18.0, 18.0, 9.0, 1.0)
@@ -195,18 +195,18 @@ priv fn menu(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.m
             }
         }
         p.fg(1.0)
-        let _ = p.text(l.text, b.x + 18.0 + indent, y + 6.0 + BASE, EM, REGULAR, false)
+        p.write(l.text, b.x + 18.0 + indent, y + 6.0 + BASE, EM, REGULAR)
         if l.keys != "" {
             p.fg(p.look.dim)
             let w = std.f64.ceil(p.text(l.keys, 0.0, 0.0, EM, REGULAR, true))
-            let _ = p.text(l.keys, b.x + wide - 6.0 - w, y + 6.0 + BASE, EM, REGULAR, false)
+            p.write(l.keys, b.x + wide - 6.0 - w, y + 6.0 + BASE, EM, REGULAR)
         }
         y += 32.0
     }
 }
 
 /// A text field of the `i`th layer, its text starting at `x`, or `hint` while it is empty.
-pub fn Face.entry(mut v: Face, mut p: Painter, i: u64, k: u64, x: f64, base: f64, w: f64, hint: str, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
+pub fn Face.entry(mut v: Face, mut p: Painter, i: u64, k: u64, x: f64, base: f64, w: f64, hint: str, active: bool) needs { Sys, Intl, std.mem.Arena } {
     let f = v.layers[i].fields[k].text.clone()
     let (cursor, anchor) = (v.layers[i].fields[k].cursor, v.layers[i].fields[k].anchor)
     let here = v.layers[i].on == k && i + 1 == v.layers.len() && active && !v.layers[i].cold
@@ -215,20 +215,20 @@ pub fn Face.entry(mut v: Face, mut p: Painter, i: u64, k: u64, x: f64, base: f64
     if caret - slide > w - 2.0 { slide = caret - w + 2.0 }
     if caret < slide { slide = caret }
     v.layers[i].fields[k].slide = slide
-    Draw.save(p.c)
-    Draw.rect(p.c, x - 1.0, base - 20.0, w + 2.0, 30.0)
-    Draw.clip(p.c)
+    p.save()
+    p.rect(x - 1.0, base - 20.0, w + 2.0, 30.0)
+    p.clip()
     if f.is_empty() && hint != "" {
         p.fg(p.look.dim)
-        let _ = p.text(fitted(mut p, hint, w, EM, REGULAR), x, base, EM, REGULAR, false)
+        p.write(fitted(mut p, hint, w, EM, REGULAR), x, base, EM, REGULAR)
     }
     edited(mut p, f, cursor, if here { anchor } else { cursor }, .None, x - slide, base, EM, REGULAR, false, here && v.caret)
-    Draw.restore(p.c)
+    p.restore()
     v.spots.push(Spot { x: x - 6.0, y: base - 24.0, w: w + 12.0, h: 34.0, act: "text", arg: "$k", tip: "", size: EM, font: REGULAR, left: x - slide })
 }
 
 /// The box around a text field.
-priv fn entry_box(v: Face, p: Painter, i: u64, k: u64, x: f64, y: f64, w: f64) needs { Draw } {
+priv fn entry_box(v: Face, mut p: Painter, i: u64, k: u64, x: f64, y: f64, w: f64) {
     p.fg(0.1)
     p.round(x, y, w, 34.0, 9.0)
     if p.look.contrast {
@@ -242,17 +242,17 @@ priv fn entry_box(v: Face, p: Painter, i: u64, k: u64, x: f64, y: f64, w: f64) n
 }
 
 /// A square button with an icon, in a popover.
-priv fn small_button(mut v: Face, p: Painter, icon: str, act: str, tip: str, x: f64, y: f64, w: f64, on: bool) needs { Draw } {
+priv fn small_button(mut v: Face, mut p: Painter, icon: str, act: str, tip: str, x: f64, y: f64, w: f64, on: bool) {
     let how = if on { v.touch(act, "", tip, x, y, w, 34.0) } else { 0 }
     p.fg(if !on { 0.05 } else if how == 2 { 0.3 } else if how == 1 { 0.15 } else { 0.1 })
     p.round(x, y, w, 34.0, 9.0)
     p.fg(if on { 1.0 } else { p.look.faint })
     p.icon(icon, x + (w - 16.0) / 2.0, y + 9.0, 16.0, false)
-    v.ring(p, act, "", x, y, w, 34.0, 9.0)
+    v.ring(mut p, act, "", x, y, w, 34.0, 9.0)
 }
 
 /// The variables, or the functions: the user's own, and the built-in ones by category.
-priv fn names(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, Sys, Mpc, Intl, std.mem.Arena } {
+priv fn names(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Sys, Mpc, Intl, std.mem.Arena } {
     let functions = v.layers[i].name == "function"
     if v.layers[i].page != "" { return category(mut v, mut p, i, functions) }
     let own = v.layers[i].names.clone()
@@ -269,26 +269,26 @@ priv fn names(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, S
     let wrong = if error == "" { Vec<str>.new() } else { wrapped(mut p, error, 238.0, EM, REGULAR, true) }
     let under = if error == "" { 0.0 } else { 6.0 + 19.0 * wrong.len().to_f64() }
     let tall = list + 46.0 + if functions { 40.0 } else { 0.0 } + under
-    let b = popover(mut v, p, i, 250.0, tall, true, true)
+    let b = popover(mut v, mut p, i, 250.0, tall, true, true)
     let scroll = std.f64.clamp(v.layers[i].scroll, 0.0, all - list)
     v.layers[i].scroll = scroll
-    Draw.save(p.c)
-    Draw.rect(p.c, b.x, b.y, b.w, list)
-    Draw.clip(p.c)
+    p.save()
+    p.rect(b.x, b.y, b.w, list)
+    p.clip()
     let y = b.y - scroll
     if own.len() > 0 {
         y += 6.0
         for n in own {
             if y + 32.0 > b.y && y < b.y + list {
-                row(mut v, p, "named", n, b.x + 6.0, y, 238.0, 32.0)
+                row(mut v, mut p, "named", n, b.x + 6.0, y, 238.0, 32.0)
                 let (text, removable) = describe(mut v, n, functions)
                 p.fg(1.0)
                 let room = 216.0 - if functions { 56.0 } else if removable { 28.0 } else { 0.0 }
                 let wide = p.text(n, b.x + 18.0, y + 6.0 + BASE, EM, BOLD, false)
-                let _ = p.text(fitted(mut p, text, room - wide, EM, REGULAR), b.x + 18.0 + wide, y + 6.0 + BASE, EM, REGULAR, false)
+                p.write(fitted(mut p, text, room - wide, EM, REGULAR), b.x + 18.0 + wide, y + 6.0 + BASE, EM, REGULAR)
                 let at = b.x + 216.0
-                if removable { tool(mut v, p, "user-trash", "delete", n, "Delete", at, y + 4.0) }
-                if functions { tool(mut v, p, "document-edit", "edit", n, "Edit", at - 28.0, y + 4.0) }
+                if removable { tool(mut v, mut p, "user-trash", "delete", n, "Delete", at, y + 4.0) }
+                if functions { tool(mut v, mut p, "document-edit", "edit", n, "Edit", at - 28.0, y + 4.0) }
             }
             y += 32.0
         }
@@ -299,33 +299,33 @@ priv fn names(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, S
     }
     if !functions {
         p.fg(p.look.dim)
-        let _ = p.text(intl("Constants"), b.x + 18.0, y + 10.0 + BASE, EM, BOLD, false)
+        p.write(intl("Constants"), b.x + 18.0, y + 10.0 + BASE, EM, BOLD)
         y += 29.0
     }
     y += 6.0
     for k in kinds {
         if y + 32.0 > b.y && y < b.y + list {
-            row(mut v, p, "category", k, b.x + 6.0, y, 238.0, 32.0)
+            row(mut v, mut p, "category", k, b.x + 6.0, y, 238.0, 32.0)
             p.fg(1.0)
-            let _ = p.text(intl(k), b.x + 18.0, y + 6.0 + BASE, EM, REGULAR, false)
+            p.write(intl(k), b.x + 18.0, y + 6.0 + BASE, EM, REGULAR)
             p.fg(if p.look.contrast { 0.8 } else { 0.3 })
             p.icon("go-next", b.x + 218.0, y + 8.0, 16.0, false)
         }
         y += 32.0
     }
-    Draw.restore(p.c)
-    if all > list { bar(v, p, b.x + b.w - 6.0, b.y + 6.0, list - 12.0, scroll / all, list / all) }
+    p.restore()
+    if all > list { bar(v, mut p, b.x + b.w - 6.0, b.y + 6.0, list - 12.0, scroll / all, list / all) }
     y = b.y + list + 6.0
     let ok = !v.layers[i].fields[0].text.is_empty() && error == ""
     if functions {
-        entry_box(v, p, i, 0, b.x + 6.0, y, 238.0)
+        entry_box(v, mut p, i, 0, b.x + 6.0, y, 238.0)
         v.entry(mut p, i, 0, b.x + 15.0, y + 7.0 + BASE, 220.0, intl("Function name"), active)
         y += 40.0
         p.fg(0.1)
         p.round(b.x + 6.0, y, 198.0, 34.0, 9.0)
         p.fg(1.0)
         let n = v.layers[i].n
-        let _ = p.text("$n", b.x + 12.0, y + 7.0 + BASE, EM, REGULAR, false)
+        p.write("$n", b.x + 12.0, y + 7.0 + BASE, EM, REGULAR)
         for k in 0..2 {
             let x = b.x + 138.0 + 33.0 * k.to_f64()
             let can = if k == 0 { n > 1 } else { n < 10 }
@@ -339,18 +339,18 @@ priv fn names(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, S
             p.fg(if can { 1.0 } else { 0.3 })
             p.icon(if k == 0 { "value-decrease" } else { "value-increase" }, x + 9.0, y + 9.0, 16.0, false)
         }
-        small_button(mut v, p, "list-add", "name-done", "Add Function", b.x + 210.0, y, 34.0, ok)
+        small_button(mut v, mut p, "list-add", "name-done", "Add Function", b.x + 210.0, y, 34.0, ok)
     } else {
-        entry_box(v, p, i, 0, b.x + 6.0, y, 198.0)
+        entry_box(v, mut p, i, 0, b.x + 6.0, y, 198.0)
         v.entry(mut p, i, 0, b.x + 15.0, y + 7.0 + BASE, 180.0, intl("Variable name"), active)
-        small_button(mut v, p, "document-save", "name-done", "Store Value", b.x + 210.0, y, 34.0, ok)
+        small_button(mut v, mut p, "document-save", "name-done", "Store Value", b.x + 210.0, y, 34.0, ok)
     }
     y += 40.0
     p.ink(p.look.red, 1.0)
-    for k in 0..wrong.len() { let _ = p.text(wrong[k], b.x + 6.0, y + 19.0 * k.to_f64() + BASE, EM, REGULAR, false) }
+    for k in 0..wrong.len() { p.write(wrong[k], b.x + 6.0, y + 19.0 * k.to_f64() + BASE, EM, REGULAR) }
 }
 
-priv fn tool(mut v: Face, p: Painter, icon: str, act: str, arg: str, tip: str, x: f64, y: f64) needs { Draw } {
+priv fn tool(mut v: Face, mut p: Painter, icon: str, act: str, arg: str, tip: str, x: f64, y: f64) {
     let how = v.touch(act, arg, tip, x, y, 24.0, 24.0)
     if how > 0 {
         p.fg(if how == 2 { 0.16 } else { 0.07 })
@@ -391,7 +391,7 @@ pub fn Face.own_names(v: Face, functions: bool) -> Vec<str> {
 }
 
 /// One category of functions or constants.
-priv fn category(mut v: Face, mut p: Painter, i: u64, functions: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
+priv fn category(mut v: Face, mut p: Painter, i: u64, functions: bool) needs { Sys, Intl, std.mem.Arena } {
     let page = v.layers[i].page.clone()
     let rows: Vec<(str, str, str)> = []
     if functions {
@@ -401,14 +401,14 @@ priv fn category(mut v: Face, mut p: Painter, i: u64, functions: bool) needs { D
     }
     let all = 12.0 + 32.0 * (rows.len() + 1).to_f64()
     let list = std.f64.min(all, 336.0)
-    let b = popover(mut v, p, i, 250.0, list, true, true)
+    let b = popover(mut v, mut p, i, 250.0, list, true, true)
     let scroll = std.f64.clamp(v.layers[i].scroll, 0.0, all - list)
     v.layers[i].scroll = scroll
-    Draw.save(p.c)
-    Draw.rect(p.c, b.x, b.y, b.w, list)
-    Draw.clip(p.c)
+    p.save()
+    p.rect(b.x, b.y, b.w, list)
+    p.clip()
     let y = b.y + 6.0 - scroll
-    row(mut v, p, "category", "", b.x + 6.0, y, 238.0, 32.0)
+    row(mut v, mut p, "category", "", b.x + 6.0, y, 238.0, 32.0)
     p.fg(if p.look.contrast { 0.8 } else { 0.3 })
     p.icon("go-previous", b.x + 16.0, y + 8.0, 16.0, false)
     p.fg(1.0)
@@ -416,17 +416,17 @@ priv fn category(mut v: Face, mut p: Painter, i: u64, functions: bool) needs { D
     for r in rows {
         y += 32.0
         if y + 32.0 < b.y || y > b.y + list { continue }
-        row(mut v, p, "named", r.0, b.x + 6.0, y, 238.0, 32.0)
+        row(mut v, mut p, "named", r.0, b.x + 6.0, y, 238.0, 32.0)
         p.fg(1.0)
         let _ = rich(mut p, r.1, b.x + 18.0, y + 6.0 + BASE, EM, REGULAR, false)
         if r.2 != "" {
             p.fg(p.look.dim)
             let w = std.f64.ceil(p.text(r.2, 0.0, 0.0, EM, REGULAR, true))
-            let _ = p.text(r.2, b.x + 232.0 - w, y + 6.0 + BASE, EM, REGULAR, false)
+            p.write(r.2, b.x + 232.0 - w, y + 6.0 + BASE, EM, REGULAR)
         }
     }
-    Draw.restore(p.c)
-    if all > list { bar(v, p, b.x + b.w - 6.0, b.y + 6.0, list - 12.0, scroll / all, list / all) }
+    p.restore()
+    if all > list { bar(v, mut p, b.x + b.w - 6.0, b.y + 6.0, list - 12.0, scroll / all, list / all) }
 }
 
 /// The choices of a list that match what is typed.
@@ -438,7 +438,7 @@ pub fn Face.matches(v: Face, i: u64) -> Vec<u64> {
 }
 
 /// A list to choose from, with a search field over it when it is long.
-priv fn choices(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
+priv fn choices(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Sys, Intl, std.mem.Arena } {
     let wide = 0.0
     for n in v.layers[i].names { wide = std.f64.max(wide, std.f64.ceil(p.text(n, 0.0, 0.0, EM, REGULAR, true))) }
     let search = !v.layers[i].fields.is_empty()
@@ -448,9 +448,9 @@ priv fn choices(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw,
     let all = 12.0 + 37.0 * (if search { v.layers[i].names.len() } else { found.len() }).to_f64()
     let list = std.f64.min(std.f64.min(all, 400.0), v.h - v.layers[i].bottom - head - 12.0)
     if list < 160.0 { list = std.f64.min(all, 160.0) }
-    let b = popover(mut v, p, i, wide, list + head, false, false)
+    let b = popover(mut v, mut p, i, wide, list + head, false, false)
     if search {
-        entry_box(v, p, i, 0, b.x + 6.0, b.y + 6.0, b.w - 12.0)
+        entry_box(v, mut p, i, 0, b.x + 6.0, b.y + 6.0, b.w - 12.0)
         p.fg(0.7)
         p.icon("system-search", b.x + 15.0, b.y + 15.0, 16.0, false)
         v.entry(mut p, i, 0, b.x + 37.0, b.y + 13.0 + BASE, b.w - 58.0, intl_gtk("Search…"), active)
@@ -459,29 +459,29 @@ priv fn choices(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw,
     all = 12.0 + 37.0 * found.len().to_f64()
     let scroll = std.f64.clamp(v.layers[i].scroll, 0.0, std.f64.max(all - list, 0.0))
     v.layers[i].scroll = scroll
-    Draw.save(p.c)
-    Draw.rect(p.c, b.x, top, b.w, list)
-    Draw.clip(p.c)
+    p.save()
+    p.rect(b.x, top, b.w, list)
+    p.clip()
     let y = top + 6.0 - scroll
     for k in found {
         if y + 37.0 > top && y < top + list {
-            row(mut v, p, "pick", "$k", b.x + 6.0, y, b.w - 12.0, 37.0)
+            row(mut v, mut p, "pick", "$k", b.x + 6.0, y, b.w - 12.0, 37.0)
             let name = v.layers[i].names[k].clone()
             p.fg(1.0)
-            let _ = p.text(name, b.x + 18.0, y + 9.0 + BASE, EM, REGULAR, false)
+            p.write(name, b.x + 18.0, y + 9.0 + BASE, EM, REGULAR)
             if v.layers[i].n == k { p.icon("object-select", b.x + 24.0 + std.f64.ceil(p.text(name, 0.0, 0.0, EM, REGULAR, true)), y + 10.5, 16.0, false) }
         }
         y += 37.0
     }
-    Draw.restore(p.c)
-    if all > list { bar(v, p, b.x + b.w - 6.0, top + 6.0, list - 12.0, scroll / all, list / all) }
+    p.restore()
+    if all > list { bar(v, mut p, b.x + b.w - 6.0, top + 6.0, list - 12.0, scroll / all, list / all) }
 }
 
 // ---- dialogs -------------------------------------------------------------------------------
 
 /// The sheet of a dialog that would like to be `w` by `h`: in the middle of the window, or rising
 /// from the bottom of a narrow one.
-priv fn sheet(mut v: Face, p: Painter, w: f64, h: f64, low: bool) -> Box needs { Draw } {
+priv fn sheet(mut v: Face, mut p: Painter, w: f64, h: f64, low: bool) -> Box {
     let narrow = low && v.w <= 450.0
     let b = if narrow {
         let tall = std.f64.min(h, v.h - 30.0)
@@ -501,14 +501,14 @@ priv fn sheet(mut v: Face, p: Painter, w: f64, h: f64, low: bool) -> Box needs {
     b
 }
 
-priv fn sheet_title(mut v: Face, mut p: Painter, b: Box, title: str) needs { Draw, Sys, std.mem.Arena } {
+priv fn sheet_title(mut v: Face, mut p: Painter, b: Box, title: str) needs { Sys, std.mem.Arena } {
     p.fg(1.0)
     let shown = fitted(mut p, title, b.w - 100.0, EM, BOLD)
     centred(mut p, shown, b.x, b.y + 13.0, b.w, 19.0, EM, BOLD)
-    close_button(mut v, p, b)
+    close_button(mut v, mut p, b)
 }
 
-priv fn close_button(mut v: Face, p: Painter, b: Box) needs { Draw } {
+priv fn close_button(mut v: Face, mut p: Painter, b: Box) {
     let x = b.x + b.w - 35.0
     let how = v.touch("dismiss-all", "", "", x - 5.0, b.y + 6.0, 34.0, 34.0)
     p.fg(if how == 2 { 0.3 } else if how == 1 { 0.15 } else { 0.1 })
@@ -528,7 +528,7 @@ priv fn column(b: Box) -> (f64, f64) {
 }
 
 /// Clip to the scrolled part of a dialog, `all` pixels tall. Returns where it starts.
-priv fn scrolled(mut v: Face, p: Painter, i: u64, b: Box, head: f64, all: f64) -> f64 needs { Draw } {
+priv fn scrolled(mut v: Face, mut p: Painter, i: u64, b: Box, head: f64, all: f64) -> f64 {
     let room = b.h - head
     let scroll = std.f64.clamp(v.layers[i].scroll, 0.0, std.f64.max(all - room, 0.0))
     v.layers[i].scroll = scroll
@@ -536,15 +536,15 @@ priv fn scrolled(mut v: Face, p: Painter, i: u64, b: Box, head: f64, all: f64) -
         p.line(1.0)
         p.fill(b.x, b.y + head - 1.0, b.w, 1.0)
     }
-    if all > room { bar(v, p, b.x + b.w - 6.0, b.y + head + 6.0, room - 16.0, scroll / all, room / all) }
-    Draw.save(p.c)
-    Draw.rect(p.c, b.x, b.y + head, b.w, room - 1.0)
-    Draw.clip(p.c)
+    if all > room { bar(v, mut p, b.x + b.w - 6.0, b.y + head + 6.0, room - 16.0, scroll / all, room / all) }
+    p.save()
+    p.rect(b.x, b.y + head, b.w, room - 1.0)
+    p.clip()
     b.y + head - scroll
 }
 
 /// The card behind a list of rows.
-priv fn card(p: Painter, x: f64, y: f64, w: f64, h: f64) needs { Draw } {
+priv fn card(mut p: Painter, x: f64, y: f64, w: f64, h: f64) {
     p.shadow(x, y, w, h, 12.0, 1.0, 3.0, 1.0, 0.07)
     if p.look.contrast { p.outline(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 13.0, 1.0) }
     p.ink(p.look.card, 1.0)
@@ -552,25 +552,25 @@ priv fn card(p: Painter, x: f64, y: f64, w: f64, h: f64) needs { Draw } {
 }
 
 /// One row of a card: its title, the line under it, and what the pointer does to it.
-priv fn item(mut v: Face, mut p: Painter, title: str, act: str, arg: str, x: f64, y: f64, w: f64, last: bool) needs { Draw, Sys, std.mem.Arena } {
+priv fn item(mut v: Face, mut p: Painter, title: str, act: str, arg: str, x: f64, y: f64, w: f64, last: bool) needs { Sys, std.mem.Arena } {
     if act != "" {
         let how = v.touch(act, arg, "", x, y, w, 54.0)
         if how > 0 {
             p.fg(if how == 2 { 0.08 } else { 0.03 })
             p.round(x, y, w, 54.0, 12.0)
         }
-        v.ring(p, act, arg, x, y, w, 54.0, 12.0)
+        v.ring(mut p, act, arg, x, y, w, 54.0, 12.0)
     }
     p.fg(1.0)
     let shown = fitted(mut p, title, w - 28.0, EM, REGULAR)
-    let _ = p.text(shown, x + 14.0, y + 17.0 + BASE, EM, REGULAR, false)
+    p.write(shown, x + 14.0, y + 17.0 + BASE, EM, REGULAR)
     if !last {
         p.line(1.0)
         p.fill(x, y + 54.0, w, 1.0)
     }
 }
 
-priv fn switch_at(p: Painter, on: bool, x: f64, y: f64) needs { Draw } {
+priv fn switch_at(mut p: Painter, on: bool, x: f64, y: f64) {
     if on { p.ink(p.look.accent, 1.0) } else { p.fg(0.15) }
     p.round(x, y, 46.0, 26.0, 13.0)
     let at = x + if on { 23.0 } else { 3.0 }
@@ -580,7 +580,7 @@ priv fn switch_at(p: Painter, on: bool, x: f64, y: f64) needs { Draw } {
 }
 
 /// A row that shows a value with a small arrow at its end; a long title takes two lines.
-priv fn choice(mut v: Face, mut p: Painter, title: str, arg: str, value: str, x: f64, y: f64, w: f64, last: bool) needs { Draw, Sys, std.mem.Arena } {
+priv fn choice(mut v: Face, mut p: Painter, title: str, arg: str, value: str, x: f64, y: f64, w: f64, last: bool) needs { Sys, std.mem.Arena } {
     let wide = std.f64.ceil(p.text(value, 0.0, 0.0, EM, REGULAR, true))
     let long = std.f64.ceil(p.text(title, 0.0, 0.0, EM, REGULAR, true))
     let fits = long + wide + 58.0 <= w
@@ -590,18 +590,18 @@ priv fn choice(mut v: Face, mut p: Painter, title: str, arg: str, value: str, x:
     if !fits {
         let lines = wrapped(mut p, title, w - 60.0 - room, EM, REGULAR, true)
         for k in 0..std.num.min(lines.len(), 2) {
-            let _ = p.text(lines[k], x + 14.0, y + 8.0 + BASE + 18.0 * k.to_f64(), EM, REGULAR, false)
+            p.write(lines[k], x + 14.0, y + 8.0 + BASE + 18.0 * k.to_f64(), EM, REGULAR)
         }
     }
     let shown = fitted(mut p, value, room, EM, REGULAR)
     let used = if fits { wide } else { std.f64.ceil(p.text(shown, 0.0, 0.0, EM, REGULAR, true)) }
-    let _ = p.text(shown, x + w - 38.0 - used, y + 17.0 + BASE, EM, REGULAR, false)
+    p.write(shown, x + w - 38.0 - used, y + 17.0 + BASE, EM, REGULAR)
     p.icon("pan-down", x + w - 30.0, y + 19.0, 16.0, false)
 }
 
-priv fn heading(mut p: Painter, s: str, x: f64, y: f64) needs { Draw, Sys, std.mem.Arena } {
+priv fn heading(mut p: Painter, s: str, x: f64, y: f64) needs { Sys, std.mem.Arena } {
     p.fg(1.0)
-    let _ = p.text(s, x, y + 7.0 + BASE, EM, BOLD, false)
+    p.write(s, x, y + 7.0 + BASE, EM, BOLD)
 }
 
 pub const REFRESH: [u64; 3] = [0, 86_400, 604_800]
@@ -637,31 +637,31 @@ pub fn Face.options(v: Face, what: str) -> (Vec<str>, u64) needs { Intl } {
     (names, now)
 }
 
-priv fn preferences(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.mem.Arena } {
-    let b = sheet(mut v, p, 640.0, 650.0, true)
+priv fn preferences(mut v: Face, mut p: Painter, i: u64) needs { Sys, Intl, std.mem.Arena } {
+    let b = sheet(mut v, mut p, 640.0, 650.0, true)
     let all = 612.0
-    let y = scrolled(mut v, p, i, b, 46.0, all) + 24.0
+    let y = scrolled(mut v, mut p, i, b, 46.0, all) + 24.0
     let (x, w) = column(b)
     heading(mut p, intl("General"), x, y)
     y += 40.0
-    card(p, x, y, w, 274.0)
+    card(mut p, x, y, w, 274.0)
     item(mut v, mut p, plain(intl("Number of _Decimals")), "", "", x, y, w, false)
     p.fg(1.0)
     let n = "${v.set.places}"
     let wide = std.f64.ceil(p.text(n, 0.0, 0.0, EM, REGULAR, true))
     if v.layers[i].cold || i + 1 < v.layers.len() {
-        let _ = p.text(n, x + w - 100.0 - wide, y + 17.0 + BASE, EM, REGULAR, false)
+        p.write(n, x + w - 100.0 - wide, y + 17.0 + BASE, EM, REGULAR)
         v.spots.push(Spot { x: x + w - 130.0, y, w: 38.0, h: 54.0, act: "text", arg: "0", tip: "", size: EM, font: REGULAR, left: x + w - 100.0 - wide })
     } else {
         let f = v.layers[i].fields[0].string()
         let room = std.f64.ceil(p.text(f, 0.0, 0.0, EM, REGULAR, true))
         v.entry(mut p, i, 0, x + w - 100.0 - room, y + 17.0 + BASE, room, "", true)
         p.glow(0.5)
-        Draw.rule(p.c, 1)
+        p.rule(1)
         p.trace_corners(x - 1.0, y - 1.0, w + 2.0, 57.0, 13.0, 0.0)
         p.trace_corners(x + 1.0, y + 1.0, w - 2.0, 53.0, 11.0, 0.0)
-        Draw.fill(p.c)
-        Draw.rule(p.c, 0)
+        p.pour()
+        p.rule(0)
     }
     for k in 0..2 {
         let bx = x + w - 86.0 + 40.0 * k.to_f64()
@@ -672,14 +672,14 @@ priv fn preferences(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl
         p.round(bx, y + 12.0, 30.0, 30.0, 15.0)
         p.fg(if can { 1.0 } else { p.look.faint })
         p.icon(if k == 0 { "value-decrease" } else { "value-increase" }, bx + 7.0, y + 19.0, 16.0, false)
-        v.ring(p, act, "", bx, y + 12.0, 30.0, 30.0, 15.0)
+        v.ring(mut p, act, "", bx, y + 12.0, 30.0, 30.0, 15.0)
     }
     y += 55.0
     item(mut v, mut p, plain(intl("Trailing _Zeroes")), "flip", "zeroes", x, y, w, false)
-    switch_at(p, v.set.zeroes, x + w - 60.0, y + 14.0)
+    switch_at(mut p, v.set.zeroes, x + w - 60.0, y + 14.0)
     y += 55.0
     item(mut v, mut p, plain(intl("_Group Digits")), "flip", "grouped", x, y, w, false)
-    switch_at(p, v.set.grouped, x + w - 60.0, y + 14.0)
+    switch_at(mut p, v.set.grouped, x + w - 60.0, y + 14.0)
     y += 55.0
     let (angles, angle) = v.options("angle")
     choice(mut v, mut p, plain(intl("_Angle Units")), "angle", angles[angle], x, y, w, false)
@@ -689,7 +689,7 @@ priv fn preferences(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl
     y += 54.0 + 24.0
     heading(mut p, intl("Currency Conversion"), x, y)
     y += 40.0
-    card(p, x, y, w, 164.0)
+    card(mut p, x, y, w, 164.0)
     let (times, time) = v.options("refresh")
     choice(mut v, mut p, plain(intl("E_xchange Rate Refresh Interval")), "refresh", times[time], x, y, w, false)
     y += 55.0
@@ -699,12 +699,12 @@ priv fn preferences(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl
     item(mut v, mut p, plain(intl("_Favorite Currencies")), "favorites", "", x, y, w, true)
     p.fg(1.0)
     p.icon("go-next", x + w - 30.0, y + 19.0, 16.0, false)
-    Draw.restore(p.c)
+    p.restore()
     sheet_title(mut v, mut p, b, intl_adw("Preferences"))
 }
 
 /// The rows of `UNITS` that are currencies, in the alphabetical order of the user's language.
-priv fn currencies_by_name(want: str) -> Vec<(str, u64)> needs { Intl, Glib, std.mem.Arena } {
+priv fn currencies_by_name(want: str) -> Vec<(str, u64)> needs { Intl, Sys, std.mem.Arena } {
     let out: Vec<(str, u64)> = []
     for i in 0..UNITS.len() {
         if UNITS[i].from != "" { continue }
@@ -721,13 +721,13 @@ priv fn currencies_by_name(want: str) -> Vec<(str, u64)> needs { Intl, Glib, std
     out
 }
 
-priv fn favorites(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, Sys, Intl, Glib, std.mem.Arena } {
-    let b = sheet(mut v, p, 640.0, 650.0, true)
+priv fn favorites(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Sys, Intl, std.mem.Arena } {
+    let b = sheet(mut v, mut p, 640.0, 650.0, true)
     let rows = currencies_by_name(std.text.lower(v.layers[i].fields[0].string()))
     let (x, w) = column(b)
     let tall = 55.0 * rows.len().to_f64() - 1.0
-    let y = scrolled(mut v, p, i, b, 86.0, tall + 48.0) + 24.0
-    if rows.len() > 0 { card(p, x, y, w, tall) }
+    let y = scrolled(mut v, mut p, i, b, 86.0, tall + 48.0) + 24.0
+    if rows.len() > 0 { card(mut p, x, y, w, tall) }
     for k in 0..rows.len() {
         if y + 55.0 > b.y + 86.0 && y < b.y + b.h {
             let code = UNITS[rows[k].1].name.clone()
@@ -737,10 +737,10 @@ priv fn favorites(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
                 p.round(x, y, w, 54.0, 12.0)
             }
             p.fg(1.0)
-            let _ = p.text(rows[k].0, x + 14.0, y + 8.0 + BASE, EM, REGULAR, false)
+            p.write(rows[k].0, x + 14.0, y + 8.0 + BASE, EM, REGULAR)
             p.fg(p.look.dim)
-            let _ = p.text(code, x + 14.0, y + 30.0 + 11.8779, EM / 1.2, REGULAR, false)
-            switch_at(p, among(v.set.favorites, code), x + w - 60.0, y + 14.0)
+            p.write(code, x + 14.0, y + 30.0 + 11.8779, EM / 1.2, REGULAR)
+            switch_at(mut p, among(v.set.favorites, code), x + w - 60.0, y + 14.0)
             if k + 1 < rows.len() {
                 p.line(1.0)
                 p.fill(x, y + 54.0, w, 1.0)
@@ -748,14 +748,14 @@ priv fn favorites(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
         }
         y += 55.0
     }
-    Draw.restore(p.c)
+    p.restore()
     if rows.is_empty() {
         p.fg(1.0)
         centred(mut p, intl("No Results Found"), b.x, b.y + 180.0, b.w, 40.0, EM * 1.81, BOLD)
     }
     sheet_title(mut v, mut p, b, intl("Favorite Currencies"))
-    v.icon_button(p, "go-previous", "dismiss", "", "", b.x + 6.0, b.y + 6.0, 34.0, true)
-    entry_box(v, p, i, 0, x, b.y + 46.0, w)
+    v.icon_button(mut p, "go-previous", "dismiss", "", "", b.x + 6.0, b.y + 6.0, 34.0, true)
+    entry_box(v, mut p, i, 0, x, b.y + 46.0, w)
     p.fg(0.7)
     p.icon("system-search", x + 9.0, b.y + 55.0, 16.0, false)
     v.entry(mut p, i, 0, x + 31.0, b.y + 53.0 + BASE, w - 46.0, intl("Search currencies"), active)
@@ -782,8 +782,8 @@ priv fn caps(keys: str) -> Vec<str> needs { Intl } {
     out
 }
 
-priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
-    let b = sheet(mut v, p, 600.0, 650.0, true)
+priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Sys, Intl, std.mem.Arena } {
+    let b = sheet(mut v, mut p, 600.0, 650.0, true)
     let (x, w) = column(b)
     let want = std.text.lower(v.layers[i].fields[0].string())
     // The sections and the rows that match, each section as a number of rows.
@@ -817,7 +817,7 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
     let head = if want == "" { 12.0 + 36.0 * lines.len().to_f64() } else { 0.0 }
     let all = head + 24.0
     for s in sections { if s.1 > 0 { all += 46.0 + 55.0 * s.1.to_f64() + 17.0 } }
-    let y = scrolled(mut v, p, i, b, 46.0, all)
+    let y = scrolled(mut v, mut p, i, b, 46.0, all)
     let top = y
     if want == "" {
         y += 12.0
@@ -843,7 +843,7 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
         if s.1 == 0 { continue }
         heading(mut p, intl_in("shortcuts dialog", SHORTCUTS[s.0].title), x, y)
         y += 40.0
-        card(p, x, y, w, 55.0 * s.1.to_f64() - 1.0)
+        card(mut p, x, y, w, 55.0 * s.1.to_f64() - 1.0)
         for r in 0..s.1 {
             let k = kept[next]
             next += 1
@@ -857,21 +857,21 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
                     p.fg(0.1)
                     p.round(at, y + 11.0, size, 31.0, 6.0)
                     p.line(1.0)
-                    Draw.save(p.c)
+                    p.save()
                     p.trace(at, y + 11.0, size, 31.0, 6.0)
-                    Draw.clip(p.c)
-                    Draw.rule(p.c, 1)
-                    Draw.rect(p.c, at, y + 7.0, size, 35.0)
+                    p.clip()
+                    p.rule(1)
+                    p.rect(at, y + 7.0, size, 35.0)
                     p.trace(at, y + 9.0, size, 31.0, 6.0)
-                    Draw.fill(p.c)
-                    Draw.restore(p.c)
+                    p.pour()
+                    p.restore()
                     p.fg(1.0)
                     centred(mut p, cap, at, y + 11.0, size, 31.0, EM, REGULAR)
                     at -= 6.0
                 }
                 let title = fitted(mut p, intl_in("shortcuts dialog", SHORTCUTS[k].title), at - x - 18.0, EM, REGULAR)
                 p.fg(1.0)
-                let _ = p.text(title, x + 12.0, y + 17.0 + BASE, EM, REGULAR, false)
+                p.write(title, x + 12.0, y + 17.0 + BASE, EM, REGULAR)
                 if r + 1 < s.1 {
                     p.line(1.0)
                     p.fill(x, y + 54.0, w, 1.0)
@@ -881,19 +881,19 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
         }
         y += 23.0
     }
-    Draw.restore(p.c)
+    p.restore()
     v.layers[i].names = starts
-    close_button(mut v, p, b)
+    close_button(mut v, mut p, b)
     let wide = std.f64.min(b.w - 92.0, 400.0)
     let ex = b.x + std.f64.floor((b.w - wide) / 2.0)
-    entry_box(v, p, i, 0, ex, b.y + 6.0, wide)
+    entry_box(v, mut p, i, 0, ex, b.y + 6.0, wide)
     p.fg(0.7)
     p.icon("system-search", ex + 9.0, b.y + 15.0, 16.0, false)
     v.entry(mut p, i, 0, ex + 31.0, b.y + 13.0 + BASE, wide - 46.0, intl_adw("Search shortcuts"), active)
 }
 
 /// The application's icon, 128 pixels wide: the shapes of data/org.blood.Calculator.svg.
-priv fn logo(p: Painter, x: f64, y: f64) needs { Draw } {
+priv fn logo(mut p: Painter, x: f64, y: f64) {
     let dark: u32 = 0x7d0f1b
     let red: u32 = 0xc8202f
     let pale: u32 = 0xfbeeea
@@ -906,12 +906,12 @@ priv fn logo(p: Painter, x: f64, y: f64) needs { Draw } {
     p.ink(pale, 1.0)
     p.round(x + 30.0, y + 18.0, 68.0, 28.0, 6.0)
     p.ink(red, 1.0)
-    Draw.move_to(p.c, x + 84.0, y + 21.0)
-    Draw.curve_to(p.c, x + 86.0, y + 26.0, x + 91.0, y + 30.0, x + 91.0, y + 35.0)
-    Draw.curve_to(p.c, x + 91.0, y + 39.0, x + 88.0, y + 42.0, x + 84.0, y + 42.0)
-    Draw.curve_to(p.c, x + 80.0, y + 42.0, x + 77.0, y + 39.0, x + 77.0, y + 35.0)
-    Draw.curve_to(p.c, x + 77.0, y + 30.0, x + 82.0, y + 26.0, x + 84.0, y + 21.0)
-    Draw.fill(p.c)
+    p.move_to(x + 84.0, y + 21.0)
+    p.curve_to(x + 86.0, y + 26.0, x + 91.0, y + 30.0, x + 91.0, y + 35.0)
+    p.curve_to(x + 91.0, y + 39.0, x + 88.0, y + 42.0, x + 84.0, y + 42.0)
+    p.curve_to(x + 80.0, y + 42.0, x + 77.0, y + 39.0, x + 77.0, y + 35.0)
+    p.curve_to(x + 77.0, y + 30.0, x + 82.0, y + 26.0, x + 84.0, y + 21.0)
+    p.pour()
     for r in 0..3 {
         for c in 0..3 {
             if c == 2 && r == 2 { continue }
@@ -928,8 +928,8 @@ priv fn logo(p: Painter, x: f64, y: f64) needs { Draw } {
     }
 }
 
-priv fn about(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.mem.Arena } {
-    let b = sheet(mut v, p, 360.0, 576.0, true)
+priv fn about(mut v: Face, mut p: Painter, i: u64) needs { Sys, Intl, std.mem.Arena } {
+    let b = sheet(mut v, mut p, 360.0, 576.0, true)
     let (x, w) = column(b)
     let notes: Vec<str> = []
     for s in ["A port of GNOME Calculator 50 to the Blood language. Not affiliated with the GNOME Project.",
@@ -940,8 +940,8 @@ priv fn about(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.
     let credits = intl("translator-credits")
     if credits != "translator-credits" { for l in credits.lines() { notes.push(fitted(mut p, l, w - 28.0, EM, REGULAR)) } }
     let text = 24.0 + 18.6667 * notes.len().to_f64()
-    let y = scrolled(mut v, p, i, b, 0.0, 385.0 + text + 24.0)
-    logo(p, b.x + std.f64.floor((b.w - 128.0) / 2.0), y + 58.0)
+    let y = scrolled(mut v, mut p, i, b, 0.0, 385.0 + text + 24.0)
+    logo(mut p, b.x + std.f64.floor((b.w - 128.0) / 2.0), y + 58.0)
     p.fg(1.0)
     centred(mut p, intl("Calculator"), b.x, y + 192.0, b.w, 33.0, EM * 1.81, BOLD)
     centred(mut p, "GNOME Calculator, rewritten in Blood", b.x, y + 231.0, b.w, 19.0, EM, REGULAR)
@@ -951,18 +951,18 @@ priv fn about(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.
     p.round(px, y + 259.0, pill, 30.0, 15.0)
     p.ink(p.look.accent_text, 1.0)
     centred(mut p, VERSION, px, y + 259.0, pill, 30.0, EM, BOLD)
-    card(p, x, y + 313.0, w, 54.0)
+    card(mut p, x, y + 313.0, w, 54.0)
     item(mut v, mut p, plain(intl_adw("_Website")), "open", "https://apps.gnome.org/Calculator", x, y + 313.0, w, true)
     p.icon("adw-external-link", x + w - 30.0, y + 332.0, 16.0, false)
-    card(p, x, y + 385.0, w, text)
+    card(mut p, x, y + 385.0, w, text)
     p.fg(p.look.dim)
-    for k in 0..notes.len() { let _ = p.text(notes[k], x + 14.0, y + 397.0 + 14.5059 + 18.6667 * k.to_f64(), EM, REGULAR, false) }
-    Draw.restore(p.c)
-    close_button(mut v, p, b)
+    for k in 0..notes.len() { p.write(notes[k], x + 14.0, y + 397.0 + 14.5059 + 18.6667 * k.to_f64(), EM, REGULAR) }
+    p.restore()
+    close_button(mut v, mut p, b)
 }
 
 /// A dialog's button with words on it. `kind`: 0 plain, 1 suggested, 2 dangerous.
-priv fn word_button(mut v: Face, mut p: Painter, text: str, act: str, x: f64, y: f64, w: f64, h: f64, kind: u64, on: bool) needs { Draw, Sys, std.mem.Arena } {
+priv fn word_button(mut v: Face, mut p: Painter, text: str, act: str, x: f64, y: f64, w: f64, h: f64, kind: u64, on: bool) needs { Sys, std.mem.Arena } {
     let how = if on { v.touch(act, "", "", x, y, w, h) } else { 0 }
     let r = if h > 40.0 { 12.0 } else { 9.0f64 }
     let a = if on { 1.0 } else { 0.5 }
@@ -974,13 +974,13 @@ priv fn word_button(mut v: Face, mut p: Painter, text: str, act: str, x: f64, y:
     }
     if kind == 1 { p.ink(0xffffff, a) } else if kind == 2 { p.ink(p.look.red, 1.0) } else { p.fg(1.0) }
     centred(mut p, text, x, y, w, h, EM, BOLD)
-    v.ring(p, act, "", x, y, w, h, r)
+    v.ring(mut p, act, "", x, y, w, h, r)
 }
 
 /// A row holding a text field with its title over it.
-priv fn form_row(mut v: Face, mut p: Painter, i: u64, k: u64, title: str, x: f64, y: f64, w: f64, first: bool, last: bool, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
+priv fn form_row(mut v: Face, mut p: Painter, i: u64, k: u64, title: str, x: f64, y: f64, w: f64, first: bool, last: bool, active: bool) needs { Sys, Intl, std.mem.Arena } {
     p.fg(p.look.dim)
-    let _ = p.text(title, x + 14.0, y + 8.0 + 11.8779, EM / 1.2, REGULAR, false)
+    p.write(title, x + 14.0, y + 8.0 + 11.8779, EM / 1.2, REGULAR)
     let here = v.layers[i].on == k && i + 1 == v.layers.len()
     v.entry(mut p, i, k, x + 14.0, y + 26.0 + BASE, w - if here { 28.0 } else { 68.0 }, "", active)
     if !last {
@@ -989,18 +989,18 @@ priv fn form_row(mut v: Face, mut p: Painter, i: u64, k: u64, title: str, x: f64
     }
     if here {
         p.glow(0.5)
-        Draw.rule(p.c, 1)
+        p.rule(1)
         p.trace_corners(x - 1.0, y - 1.0, w + 2.0, 57.0, if first { 13.0 } else { 0.0 }, if last { 13.0 } else { 0.0 })
         p.trace_corners(x + 1.0, y + 1.0, w - 2.0, 53.0, if first { 11.0 } else { 0.0 }, if last { 11.0 } else { 0.0 })
-        Draw.fill(p.c)
-        Draw.rule(p.c, 0)
+        p.pour()
+        p.rule(0)
     } else {
         p.fg(1.0)
         p.icon("adw-entry-edit", x + w - 39.0, y + 19.0, 16.0, false)
     }
 }
 
-priv fn finance_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
+priv fn finance_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Sys, Intl, std.mem.Arena } {
     let n = v.layers[i].n
     let titles = FINANCE[n].fields.split("|")
     // The width comes first: the description's lines depend on it.
@@ -1009,18 +1009,18 @@ priv fn finance_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs { 
     let words = std.f64.ceil(18.6667 * lines.len().to_f64() - 0.1)
     let rows = 55.0 * titles.len().to_f64() - 1.0
     let all = 24.0 + words + 24.0 + rows + 24.0
-    let b = sheet(mut v, p, 462.0, 46.0 + all, true)
+    let b = sheet(mut v, mut p, 462.0, 46.0 + all, true)
     let (x, w) = column(b)
-    let y = scrolled(mut v, p, i, b, 46.0, all) + 24.0
+    let y = scrolled(mut v, mut p, i, b, 46.0, all) + 24.0
     p.fg(p.look.dim)
-    for k in 0..lines.len() { let _ = p.text(lines[k], x, y + 14.5059 + 18.6667 * k.to_f64(), EM, REGULAR, false) }
+    for k in 0..lines.len() { p.write(lines[k], x, y + 14.5059 + 18.6667 * k.to_f64(), EM, REGULAR) }
     y += words + 24.0
-    card(p, x, y, w, rows)
+    card(mut p, x, y, w, rows)
     for k in 0..titles.len() {
         form_row(mut v, mut p, i, k, intl(titles[k]), x, y, w, k == 0, k + 1 == titles.len(), active)
         y += 55.0
     }
-    Draw.restore(p.c)
+    p.restore()
     let cancel = plain(intl("_Cancel"))
     let done = plain(intl("C_alculate"))
     let left = std.f64.ceil(p.text(cancel, 0.0, 0.0, EM, BOLD, true)) + 34.0
@@ -1033,16 +1033,16 @@ priv fn finance_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs { 
     word_button(mut v, mut p, done, "form-done", b.x + b.w - 6.0 - right, b.y + 6.0, right, 34.0, 1, true)
 }
 
-priv fn character_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
+priv fn character_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Sys, Intl, std.mem.Arena } {
     let title = intl("Insert Character Code")
     let wide = std.f64.ceil(p.text(title, 0.0, 0.0, EM * 1.81, BOLD, true))
-    let b = sheet(mut v, p, std.f64.max(wide + 72.0, 337.0), 282.0, false)
+    let b = sheet(mut v, mut p, std.f64.max(wide + 72.0, 337.0), 282.0, false)
     p.fg(1.0)
     let shown = fitted(mut p, title, b.w - 48.0, EM * 1.81, BOLD)
     centred(mut p, shown, b.x, b.y + 24.0, b.w, 33.0, EM * 1.81, BOLD)
     let x = b.x + 24.0
     let w = b.w - 48.0
-    card(p, x, b.y + 81.0, w, 109.0)
+    card(mut p, x, b.y + 81.0, w, 109.0)
     let (names, _) = v.options("code")
     choice(mut v, mut p, intl("Convert to"), "code", names[v.layers[i].n % 3], x, b.y + 136.0, w, true)
     form_row(mut v, mut p, i, 0, intl("Character"), x, b.y + 81.0, w, true, false, active)
@@ -1060,16 +1060,16 @@ pub const BANK_LINKS: [str; 4] = [
 ]
 
 /// Where the rates of the two currencies come from, and of when they are.
-priv fn rate_details(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, Glib, std.mem.Arena } {
-    let b = sheet(mut v, p, 462.0, 484.0, true)
+priv fn rate_details(mut v: Face, mut p: Painter, i: u64) needs { Sys, Intl, std.mem.Arena } {
+    let b = sheet(mut v, mut p, 462.0, 484.0, true)
     let (x, w) = column(b)
-    let y = scrolled(mut v, p, i, b, 46.0, 438.0) + 24.0
+    let y = scrolled(mut v, mut p, i, b, 46.0, 438.0) + 24.0
     for side in 0..2 {
         let unit = v.conv.unit[side]
         heading(mut p, intl(UNITS[unit].title), x, y)
         y += 40.0
         let rate = v.pad.e.rate_of(UNITS[unit].name)
-        card(p, x, y, w, if rate is .Some(_) { 109.0 } else { 54.0 })
+        card(mut p, x, y, w, if rate is .Some(_) { 109.0 } else { 54.0 })
         let when = intl("Not Available")
         let bank = 9u64
         if rate is .Some(k) {
@@ -1091,7 +1091,7 @@ priv fn rate_details(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Int
         }
         y += 133.0
     }
-    card(p, x, y, w, 44.0)
+    card(mut p, x, y, w, 44.0)
     let how = v.touch("refresh-rates", "", "", x, y, w, 44.0)
     if how > 0 {
         p.fg(if how == 2 { 0.08 } else { 0.03 })
@@ -1099,28 +1099,28 @@ priv fn rate_details(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Int
     }
     p.fg(1.0)
     centred(mut p, plain(intl("_Refresh Rates")), x, y, w, 44.0, EM, BOLD)
-    Draw.restore(p.c)
+    p.restore()
     sheet_title(mut v, mut p, b, intl("Exchange Rate Details"))
 }
 
-priv fn property(mut p: Painter, title: str, value: str, x: f64, y: f64) needs { Draw, Sys, std.mem.Arena } {
+priv fn property(mut p: Painter, title: str, value: str, x: f64, y: f64) needs { Sys, std.mem.Arena } {
     p.fg(p.look.dim)
-    let _ = p.text(title, x + 14.0, y + 8.0 + 11.8779, EM / 1.2, REGULAR, false)
+    p.write(title, x + 14.0, y + 8.0 + 11.8779, EM / 1.2, REGULAR)
     p.fg(1.0)
-    let _ = p.text(value, x + 14.0, y + 27.0 + BASE, EM, REGULAR, false)
+    p.write(value, x + 14.0, y + 27.0 + BASE, EM, REGULAR)
 }
 
-priv fn quit_question(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.mem.Arena } {
+priv fn quit_question(mut v: Face, mut p: Painter, i: u64) needs { Sys, Intl, std.mem.Arena } {
     let lines = wrapped(mut p, intl("Are you sure you want to close all open windows?"), 252.0, EM, REGULAR, true)
     let words = 18.6667 * lines.len().to_f64()
-    let b = sheet(mut v, p, 300.0, 156.0 + std.f64.ceil(words), false)
+    let b = sheet(mut v, mut p, 300.0, 156.0 + std.f64.ceil(words), false)
     p.ink(p.look.popover, 1.0)
     p.round(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0, 14.0)
     p.fg(1.0)
     centred(mut p, intl("Close All?"), b.x, b.y + 32.0, b.w, 25.0, EM * 1.36, BOLD)
     for k in 0..lines.len() {
         let wide = std.f64.ceil(p.text(lines[k], 0.0, 0.0, EM, REGULAR, true))
-        let _ = p.text(lines[k], b.x + std.f64.floor((b.w - wide) / 2.0), b.y + 67.0 + 14.5059 + 18.6667 * k.to_f64(), EM, REGULAR, false)
+        p.write(lines[k], b.x + std.f64.floor((b.w - wide) / 2.0), b.y + 67.0 + 14.5059 + 18.6667 * k.to_f64(), EM, REGULAR)
     }
     let y = b.y + b.h - 68.0
     word_button(mut v, mut p, plain(intl("_Cancel")), "dismiss", b.x + 24.0, y, 120.0, 44.0, 0, true)

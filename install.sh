@@ -39,6 +39,7 @@ esac
 case "$prefix" in *[!A-Za-z0-9/._@+-]*) fail "the folder can only have letters, digits and / . _ @ + -" ;; esac
 
 program="$prefix/bin/calculator"
+brush="$prefix/libexec/calculator-brush"
 entry="$prefix/share/applications/$id.desktop"
 icons="$prefix/share/icons/hicolor"
 icon="$icons/scalable/apps/$id.svg"
@@ -60,7 +61,7 @@ refresh() {
 
 if [ -n "$remove" ]; then
     [ -e "$entry" ] || fail "Calculator is not installed in $prefix"
-    $as rm -f "$program" "$entry" "$icon"
+    $as rm -f "$program" "$brush" "$entry" "$icon"
     refresh
     echo "Removed from $prefix. Your settings are still in ~/.config/calculator and ~/.local/share/calculator."
     exit
@@ -73,13 +74,14 @@ fi
 
 if command -v blood >/dev/null; then
     ./build.sh
-elif [ ! -x calculator ]; then
+elif [ ! -x calculator ] || [ ! -x calculator-brush ]; then
     fail "Blood is not in the PATH: run ./build.sh as the user who has it, then try again"
 fi
 
 menu=$(mktemp)
 trap 'rm -f "$menu"' EXIT
 sed "s|^Exec=.*|Exec=$program|" "data/$id.desktop" > "$menu"
+$as install -D -m 755 calculator-brush "$brush"
 $as install -D -m 755 calculator "$program"
 $as install -D -m 644 "$menu" "$entry"
 $as install -D -m 644 "data/$id.svg" "$icon"

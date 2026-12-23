@@ -1,0 +1,321 @@
+namespace brush
+
+// Drawing: cairo for shapes, FreeType and HarfBuzz for text. Font files are given by path, so
+// fontconfig, the greatest cost of showing text, is never loaded.
+
+pub extern service Draw {
+    fn image(data: u64, format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data";
+    fn surface_drop(s: u64) = "cairo_surface_destroy";
+    fn new(s: u64) -> u64 = "cairo_create";
+    fn drop(c: u64) = "cairo_destroy";
+    fn save(c: u64) = "cairo_save";
+    fn restore(c: u64) = "cairo_restore";
+    fn shift(c: u64, x: f64, y: f64) = "cairo_translate";
+    fn scale(c: u64, x: f64, y: f64) = "cairo_scale";
+    fn operator(c: u64, how: i32) = "cairo_set_operator";
+    fn rgba(c: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba";
+    fn paint(c: u64) = "cairo_paint";
+    fn paint_alpha(c: u64, a: f64) = "cairo_paint_with_alpha";
+    fn group(c: u64) = "cairo_push_group";
+    fn ungroup(c: u64) = "cairo_pop_group_to_source";
+    fn fill(c: u64) = "cairo_fill";
+    fn clip(c: u64) = "cairo_clip";
+    fn stroke(c: u64) = "cairo_stroke";
+    fn thick(c: u64, w: f64) = "cairo_set_line_width";
+    fn cap(c: u64, how: i32) = "cairo_set_line_cap";
+    fn join(c: u64, how: i32) = "cairo_set_line_join";
+    fn rect(c: u64, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle";
+    fn arc(c: u64, x: f64, y: f64, r: f64, from: f64, to: f64) = "cairo_arc";
+    fn begin(c: u64) = "cairo_new_sub_path";
+    fn close(c: u64) = "cairo_close_path";
+    fn move_to(c: u64, x: f64, y: f64) = "cairo_move_to";
+    fn line_to(c: u64, x: f64, y: f64) = "cairo_line_to";
+    fn curve_to(c: u64, a: f64, b: f64, d: f64, e: f64, x: f64, y: f64) = "cairo_curve_to";
+    fn rule(c: u64, even_odd: i32) = "cairo_set_fill_rule";
+    fn face(c: u64, f: u64) = "cairo_set_font_face";
+    fn size(c: u64, px: f64) = "cairo_set_font_size";
+    fn options(c: u64, o: u64) = "cairo_set_font_options";
+    fn glyphs(c: u64, g: u64, n: i32) = "cairo_show_glyphs";
+    fn options_new() -> u64 = "cairo_font_options_create";
+    fn options_aa(o: u64, how: i32) = "cairo_font_options_set_antialias";
+    fn options_hint(o: u64, how: i32) = "cairo_font_options_set_hint_style";
+    fn options_metrics(o: u64, how: i32) = "cairo_font_options_set_hint_metrics";
+    fn from_ft(face: u64, flags: i32) -> u64 = "cairo_ft_font_face_create_for_ft_face";
+    fn ft_init(mut library: u64) -> i32 = "FT_Init_FreeType";
+    fn ft_face(library: u64, path: std.ffi.CStr, index: i64, mut face: u64) -> i32 = "FT_New_Face";
+    fn ft_done(face: u64) -> i32 = "FT_Done_Face";
+    fn ft_char(face: u64, c: u64) -> u32 = "FT_Get_Char_Index";
+    fn hb_blob(path: std.ffi.CStr) -> u64 = "hb_blob_create_from_file";
+    fn hb_face(blob: u64, index: u32) -> u64 = "hb_face_create";
+    fn hb_font(face: u64) -> u64 = "hb_font_create";
+    fn hb_scale(font: u64, x: i32, y: i32) = "hb_font_set_scale";
+    fn hb_extents(font: u64, @ptr mut e: [i32]) -> i32 = "hb_font_get_h_extents";
+    fn hb_buffer() -> u64 = "hb_buffer_create";
+    fn hb_reset(b: u64) = "hb_buffer_reset";
+    fn hb_text(b: u64, s: std.ffi.CStr, n: i32, from: u32, count: i32) = "hb_buffer_add_utf8";
+    fn hb_guess(b: u64) = "hb_buffer_guess_segment_properties";
+    fn hb_shape(font: u64, b: u64, features: u64, n: u32) = "hb_shape";
+    fn hb_infos(b: u64, mut n: u32) -> u64 = "hb_buffer_get_glyph_infos";
+    fn hb_places(b: u64, mut n: u32) -> u64 = "hb_buffer_get_glyph_positions";
+}
+
+/// A font file, opened when first needed.
+struct Font {
+    path: str
+    ft: u64 = 0
+    hb: u64 = 0
+    cairo: u64 = 0
+    tried: bool = false
+}
+
+struct Known { c: u32, font: u64 }
+
+pub struct Painter {
+    pub c: u64 = 0
+    library: u64 = 0
+    options: u64 = 0
+    buffer: u64 = 0
+    /// Room for 256 cairo glyphs.
+    glyphs: u64 = 0
+    /// The room the last text needs above and below its baseline.
+    pub rise: f64 = 0.0
+    pub fall: f64 = 0.0
+    /// The fonts in use, regular, bold and italic; the first of each is the interface's.
+    fonts: [Vec<Font>; 3]
+    /// All there are, best first, looked through when a character is new.
+    order: [Vec<str>; 3]
+    /// Characters beyond the first font, and which has them.
+    known: [Vec<Known>; 3] = [[], [], []]
+    /// There is something in `known` worth writing down.
+    pub learned: bool = false
+}
+
+pub fn Painter.new(regular: Vec<str>, bold: Vec<str>, italic: Vec<str>) -> Painter needs { Draw, Sys } {
+    let p = Painter { fonts: [[], [], []], order: [regular.clone(), bold.clone(), italic.clone()] }
+    let _ = Draw.ft_init(mut p.library)
+    p.options = Draw.options_new()
+    // What GTK asks for: grey smoothing, slight hinting, unrounded widths.
+    Draw.options_aa(p.options, 2)
+    Draw.options_hint(p.options, 2)
+    Draw.options_metrics(p.options, 1)
+    p.buffer = Draw.hb_buffer()
+    p.glyphs = Sys.calloc(256, 24)
+    for i in 0..3 { if p.order[i].len() > 0 {
+        let first = p.order[i][0].clone()
+        p.fonts[i].push(Font { path: first })
+    } }
+    p
+}
+
+/// Draw on a buffer of 32-bit pixels from now on.
+pub fn Painter.target(mut p: Painter, data: u64, w: i32, h: i32, scale: f64) needs { Draw } {
+    if p.c != 0 { Draw.drop(p.c) }
+    p.c = 0
+    let s = Draw.image(data, 0, w, h, w * 4)
+    p.c = Draw.new(s)
+    Draw.surface_drop(s)
+    Draw.options(p.c, p.options)
+    Draw.scale(p.c, scale, scale)
+}
+
+/// The picture is finished: write it all.
+pub fn Painter.done(mut p: Painter) needs { Draw } {
+    if p.c != 0 { Draw.drop(p.c) }
+    p.c = 0
+}
+
+priv const TURN: f64 = 1.5707963267948966
+
+/// The path of a rounded box, with corners of radius `r` above and `low` below.
+pub fn Painter.trace(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64, low: f64) needs { Draw } {
+    Draw.begin(p.c)
+    Draw.arc(p.c, x + w - r, y + r, r, -TURN, 0.0)
+    Draw.arc(p.c, x + w - low, y + h - low, low, 0.0, TURN)
+    Draw.arc(p.c, x + low, y + h - low, low, TURN, 2.0 * TURN)
+    Draw.arc(p.c, x + r, y + r, r, 2.0 * TURN, 3.0 * TURN)
+    Draw.close(p.c)
+}
+
+/// An icon `size` pixels wide with its corner at `x`, `y`; upside down if `flip`.
+pub fn Painter.icon(p: Painter, name: str, x: f64, y: f64, size: f64, flip: bool) needs { Draw } {
+    Draw.save(p.c)
+    Draw.shift(p.c, x, if flip { y + size } else { y })
+    Draw.scale(p.c, size / 16.0, if flip { -size / 16.0 } else { size / 16.0 })
+    let line = false
+    for step in icon_path(name).split(" ") {
+        if step == "" { continue }
+        let v: [f64; 6] = [0.0; 6]
+        let n: u64 = 0
+        if step.len() > 1 {
+            let numbers = step[1..].clone()
+            for part in numbers.split(",") {
+                v[n] = std.num.parse_f64(part) ?? 0.0
+                n += 1
+            }
+        }
+        match step.byte(0) {
+            'M' => Draw.move_to(p.c, v[0], v[1])
+            'L' => Draw.line_to(p.c, v[0], v[1])
+            'C' => Draw.curve_to(p.c, v[0], v[1], v[2], v[3], v[4], v[5])
+            'S' => line = true
+            _ => Draw.close(p.c)
+        }
+    }
+    if line {
+        Draw.thick(p.c, 2.0)
+        // Round ends and corners.
+        Draw.cap(p.c, 1)
+        Draw.join(p.c, 1)
+        Draw.stroke(p.c)
+    } else {
+        Draw.fill(p.c)
+    }
+    Draw.restore(p.c)
+}
+
+// ---- text ----------------------------------------------------------------------------------
+
+priv fn open_font(mut p: Painter, bold: u64, i: u64) -> bool needs { Draw, std.mem.Arena } {
+    if !p.fonts[bold][i].tried {
+        p.fonts[bold][i].tried = true
+        let path = std.ffi.CStr.from_str(p.fonts[bold][i].path) ?? c""
+        let ft: u64 = 0
+        if Draw.ft_face(p.library, path, 0, mut ft) == 0 {
+            p.fonts[bold][i].ft = ft
+            p.fonts[bold][i].cairo = Draw.from_ft(ft, 0)
+            p.fonts[bold][i].hb = Draw.hb_font(Draw.hb_face(Draw.hb_blob(path), 0))
+        }
+    }
+    p.fonts[bold][i].ft != 0
+}
+
+/// The first font with a character; the first of all when none has it.
+priv fn font_for(mut p: Painter, bold: u64, c: u32) -> u64 needs { Draw, std.mem.Arena } {
+    if open_font(mut p, bold, 0) && Draw.ft_char(p.fonts[bold][0].ft, c.to_u64()) != 0 { return 0 }
+    for k in p.known[bold] { if k.c == c { return k.font } }
+    let found = ""
+    for path in p.order[bold] {
+        let ft: u64 = 0
+        if Draw.ft_face(p.library, std.ffi.CStr.from_str(path) ?? c"", 0, mut ft) != 0 { continue }
+        let has = Draw.ft_char(ft, c.to_u64()) != 0
+        let _ = Draw.ft_done(ft)
+        if has {
+            found = path.clone()
+            break
+        }
+    }
+    p.learned = true
+    p.learn(bold, c, found)
+}
+
+/// Note which font file has a character (`""` for none). Returns the font's number.
+pub fn Painter.learn(mut p: Painter, bold: u64, c: u32, path: str) -> u64 {
+    let font: u64 = 0
+    if path != "" {
+        while font < p.fonts[bold].len() && p.fonts[bold][font].path != path { font += 1 }
+        if font == p.fonts[bold].len() { p.fonts[bold].push(Font { path: path.clone() }) }
+    }
+    p.known[bold].push(Known { c, font })
+    font
+}
+
+/// What was learned about characters, a line for each: weight, character, file.
+pub fn Painter.notes(p: Painter) -> str {
+    let s = ""
+    for b in 0..3 { for k in p.known[b] { s.push("$b ${k.c} ${p.fonts[b][k.font].path}\n") } }
+    s
+}
+
+pub fn Painter.recall(mut p: Painter, notes: str) {
+    for line in notes.lines() {
+        let part = line.split(" ")
+        if part.len() < 3 { continue }
+        let b = std.text.parse_u64(part[0]) ?? 9
+        if b < 3 {
+            let c = (std.text.parse_u64(part[1]) ?? 0).to_u32()
+            let path = part[2].clone()
+            let _ = p.learn(b, c, path)
+        }
+    }
+}
+
+/// Write `s` with its baseline at `y`, unless `dry`; `bold` is 0 for regular, 1 bold, 2 italic. Returns its width.
+pub fn Painter.text(mut p: Painter, s: str, x: f64, y: f64, px: f64, bold: u64, dry: bool) -> f64 needs { Draw, Sys, std.mem.Arena } {
+    if p.fonts[bold].is_empty() { return 0.0 }
+    let at = x
+    p.rise = 0.0
+    p.fall = 0.0
+    let run = ""
+    let font: u64 = 0
+    for c in s.chars() {
+        let f = font_for(mut p, bold, c)
+        if f != font && run != "" {
+            at += write_run(mut p, run, at, y, px, bold, font, dry)
+            run = ""
+        }
+        font = f
+        run.push_scalar(c)
+    }
+    if run != "" { at += write_run(mut p, run, at, y, px, bold, font, dry) }
+    at - x
+}
+
+priv fn write_run(mut p: Painter, s: str, x: f64, y: f64, px: f64, bold: u64, font: u64, dry: bool) -> f64 needs { Draw, Sys, std.mem.Arena } {
+    if !open_font(mut p, bold, font) { return 0.0 }
+    let (hb, cairo) = (p.fonts[bold][font].hb, p.fonts[bold][font].cairo)
+    let unit = (px * 1024.0 + 0.5).to_i32()
+    Draw.hb_scale(hb, unit, unit)
+    let extents: [i32; 12] = [0; 12]
+    let _ = Draw.hb_extents(hb, mut extents)
+    p.rise = std.f64.max(p.rise, extents[0].to_f64() / 1024.0)
+    p.fall = std.f64.max(p.fall, -extents[1].to_f64() / 1024.0)
+    Draw.hb_reset(p.buffer)
+    Draw.hb_text(p.buffer, std.ffi.CStr.from_str(s) ?? c"", -1, 0, -1)
+    Draw.hb_guess(p.buffer)
+    Draw.hb_shape(hb, p.buffer, 0, 0)
+    let n: u32 = 0
+    let infos = Draw.hb_infos(p.buffer, mut n)
+    let places = Draw.hb_places(p.buffer, mut n)
+    let count = std.num.min(n.to_u64(), 256)
+    let a: Vec<u8> = Vec.filled(count * 20, 0)
+    let b: Vec<u8> = Vec.filled(count * 20, 0)
+    if count == 0 { return 0.0 }
+    let _ = Sys.peek(mut a, infos, count * 20)
+    let _ = Sys.peek(mut b, places, count * 20)
+    let at = x
+    let out: Vec<u8> = []
+    for i in 0..count {
+        out.push_u64_le(std.bytes.load_u32_le(a, i * 20).to_u64())
+        out.push_u64_le((at + std.bytes.load_u32_le(b, i * 20 + 8).to_i32().to_f64() / 1024.0).to_bits())
+        out.push_u64_le((y - std.bytes.load_u32_le(b, i * 20 + 12).to_i32().to_f64() / 1024.0).to_bits())
+        at += std.bytes.load_u32_le(b, i * 20).to_i32().to_f64() / 1024.0
+    }
+    if !dry {
+        let _ = Sys.poke(p.glyphs, out)
+        Draw.face(p.c, cairo)
+        Draw.size(p.c, px)
+        Draw.glyphs(p.c, p.glyphs, count.to_i32())
+    }
+    at - x
+}
+
+/// A soft shadow around a rounded box: `blur` as in CSS, grown by `spread` and lowered by `down`.
+pub fn Painter.shadow(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64, down: f64, blur: f64, spread: f64, a: f64) needs { Draw } {
+    // Rings whose opacities add up to the shadow's fall from inside to outside.
+    let steps = std.num.max((blur / 1.5).to_u64(), 3)
+    let done = 0.0
+    for i in 0..steps {
+        let t = (i.to_f64() + 0.5) / steps.to_f64()
+        let grow = spread + blur / 2.0 - blur * t
+        // What is on top already lets through 1 - done.
+        let want = a * std.f64.smoothstep(0.0, 1.0, (i + 1).to_f64() / steps.to_f64())
+        let layer = 1.0 - (1.0 - want) / (1.0 - done)
+        done = want
+        Draw.rgba(p.c, 0.0, 0.0, 6.0 / 255.0, layer)
+        if w + 2.0 * grow > 0.0 {
+            let round = std.f64.max(r + grow, 0.0)
+            p.trace(x - grow, y - grow + down, w + 2.0 * grow, h + 2.0 * grow, round, round)
+            Draw.fill(p.c)
+        }
+    }
+}

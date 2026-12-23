@@ -1,130 +1,206 @@
 namespace calculator
 
-// Files, text and the locale, through GLib, which HarfBuzz brings along anyway.
+// Files, other programs, text and the locale.
 
 pub const VERSION: str = "0.1.0"
 pub const APP_ID: str = "org.blood.Calculator"
 
-pub extern service Glib {
-    fn free(p: u64) = "g_free";
-    /// The string at `p`: the whole of it contains "" from its start.
-    fn str_at(p: u64, len: i64, find: std.ffi.CStr) -> std.ffi.CStr = "g_strstr_len";
-    fn langinfo(item: i32) -> std.ffi.CStr = "nl_langinfo";
-    fn bindtextdomain(domain: std.ffi.CStr, dir: std.ffi.CStr) -> std.ffi.CStr = "bindtextdomain";
-    fn bind_codeset(domain: std.ffi.CStr, codeset: std.ffi.CStr) -> std.ffi.CStr = "bind_textdomain_codeset";
-    fn config_dir() -> std.ffi.CStr = "g_get_user_config_dir";
-    fn data_dir() -> std.ffi.CStr = "g_get_user_data_dir";
-    fn cache_dir() -> std.ffi.CStr = "g_get_user_cache_dir";
-    fn collate(a: std.ffi.CStr, b: std.ffi.CStr) -> i32 = "g_utf8_collate";
-    fn mkdirs(path: std.ffi.CStr, mode: i32) -> i32 = "g_mkdir_with_parents";
-    fn file_get(path: std.ffi.CStr, mut text: u64, len: u64, err: u64) -> i32 = "g_file_get_contents";
-    fn file_set(path: std.ffi.CStr, text: std.ffi.CStr, len: i64, err: u64) -> i32 = "g_file_set_contents";
-    fn run(command: std.ffi.CStr, mut out: u64, err: u64, status: u64, error: u64) -> i32 = "g_spawn_command_line_sync";
-    fn strsplit(text: std.ffi.CStr, mark: std.ffi.CStr, most: i32) -> u64 = "g_strsplit";
-    fn strfreev(v: u64) = "g_strfreev";
-    fn spawn(dir: u64, args: u64, env: u64, flags: i32, setup: u64, data: u64, pid: u64, input: u64, mut out: i32, err: u64, error: u64) -> i32 = "g_spawn_async_with_pipes";
-    fn spawn_mute(dir: u64, args: u64, env: u64, flags: i32, setup: u64, data: u64, pid: u64, error: u64) -> i32 = "g_spawn_async";
-    fn strftime(@ptr mut to: [u8], room: u64, how: std.ffi.CStr, @ptr when: [i32]) -> u64 = "strftime";
-}
-
 /// `s` for the length of the current scope.
-pub fn cs(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
-    std.ffi.CStr.from_str(s) catch { _ => std.ffi.CStr.from_str(s.replace("\0", "")) ?? c"" }
-}
+pub fn cs(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) ?? c"" }
 
 /// Whether `a` sorts before `b` in the user's language: below 0, 0 or above.
-pub fn collate(a: str, b: str) -> i32 needs { Glib } { provide { std.mem.Arena } { Glib.collate(cs(a), cs(b)) } }
+pub fn collate(a: str, b: str) -> i32 needs { Sys } { provide { std.mem.Arena } { Sys.collate(cs(a), cs(b)) } }
 
-/// Own a string GLib allocated; `""` for null.
-pub fn take_text(p: u64) -> str needs { Glib } {
-    if p == 0 { return "" }
-    let s = Glib.str_at(p, -1, c"").to_str() ?? ""
-    Glib.free(p)
-    s
+/// Start a program: `fd` becomes its descriptor `at`, and it hears and says nothing else.
+pub fn start_program(args: Vec<str>, fd: i32, at: i32) needs { Sys, std.mem.Arena } {
+    let list = Sys.calloc(args.len() + 1, 8)
+    for i in 0..args.len() {
+        let b: Vec<u8> = []
+        b.push_u64_le(Sys.strdup(cs(args[i])))
+        let _ = Sys.poke(list + 8 * i, b)
+    }
+    let program = cs(args[0])
+    if Sys.fork() == 0 {
+        // SIGPIPE and SIGCHLD, which are ignored here, as programs expect them.
+        let _ = Sys.signal(13, 0)
+        let _ = Sys.signal(17, 0)
+        // O_RDWR.
+        let mute = Sys.open(c"/dev/null", 2, 0)
+        for i in 0i32..3 { if mute >= 0 && i != at { let _ = Sys.dup_to(mute, i) } }
+        if fd >= 0 { let _ = Sys.dup_to(fd, at) }
+        let _ = Sys.execvp(program, list)
+        Sys.leave(127)
+    }
+    for i in 0..args.len() {
+        let b: [u8; 8] = [0; 8]
+        let _ = Sys.peek(mut b, list + 8 * i, 8)
+        Sys.free(std.bytes.load_u64_le(b, 0))
+    }
+    Sys.free(list)
 }
 
-/// What a program writes to its output.
-pub fn output_of(command: str) -> str needs { Glib, std.mem.Arena } {
-    let p: u64 = 0
-    if Glib.run(cs(command), mut p, 0, 0, 0) == 0 { return "" }
-    take_text(p)
-}
-
-/// Start a program and go on. Returns its output to read from, -1 if it cannot run.
-pub fn start_program(args: Vec<str>) -> i32 needs { Glib, std.mem.Arena } {
-    let v = Glib.strsplit(cs(std.text.join(args, "\n")), c"\n", -1)
-    let out: i32 = -1
-    // G_SPAWN_SEARCH_PATH, G_SPAWN_STDERR_TO_DEV_NULL.
-    let ok = Glib.spawn(0, v, 0, 4 | 16, 0, 0, 0, 0, mut out, 0, 0)
-    Glib.strfreev(v)
-    if ok != 0 { out } else { -1 }
-}
-
-/// Start a program whose output nobody reads.
-pub fn run_program(args: Vec<str>) needs { Glib, std.mem.Arena } {
-    let v = Glib.strsplit(cs(std.text.join(args, "\n")), c"\n", -1)
-    let _ = Glib.spawn_mute(0, v, 0, 4 | 8 | 16, 0, 0, 0, 0)
-    Glib.strfreev(v)
+/// The same, with a pipe for its output: the end to read from, -1 if there is none.
+pub fn listen_to(args: Vec<str>) -> i32 needs { Sys, std.mem.Arena } {
+    let ends: [i32; 2] = [-1, -1]
+    // O_CLOEXEC.
+    if Sys.pipe(mut ends, 0o2000000) != 0 { return -1 }
+    start_program(args, ends[1], 1)
+    let _ = Sys.close(ends[1])
+    ends[0]
 }
 
 /// A date as the locale writes it.
-pub fn date_text(year: i64, month: i64, day: i64) -> str needs { Glib } {
+pub fn date_text(year: i64, month: i64, day: i64) -> str needs { Sys } {
     // `struct tm`: the day, the month from 0 and the year from 1900 are the fields 3 to 5.
     let when: [i32; 16] = [0; 16]
     when[3] = day.to_i32()
     when[4] = (month - 1).to_i32()
     when[5] = (year - 1900).to_i32()
     let room: [u8; 64] = [0; 64]
-    let n = Glib.strftime(mut room, 64, c"%x", when)
+    let n = Sys.strftime(mut room, 64, c"%x", when)
     std.text.from_utf8_lossy(room[0..n])
 }
 
-priv fn read_file(path: str) -> str needs { Glib, std.mem.Arena } {
-    let p: u64 = 0
-    if Glib.file_get(cs(path), mut p, 0, 0) == 0 { return "" }
-    take_text(p)
+/// A small file; "" when it cannot be read.
+priv fn read_file(path: str) -> str needs { Sys, std.mem.Arena } {
+    // O_CLOEXEC.
+    let fd = Sys.open(cs(path), 0o2000000, 0)
+    if fd < 0 { return "" }
+    let all: Vec<u8> = []
+    let room: [u8; 4096] = [0; 4096]
+    loop {
+        let n = Sys.read(fd, mut room, 4096)
+        if n <= 0 { break }
+        all.push_bytes(room[0..n.to_u64()])
+    }
+    let _ = Sys.close(fd)
+    std.text.from_utf8_lossy(all)
 }
 
-priv fn write_file(dir: str, name: str, text: str) needs { Glib, std.mem.Arena } {
-    let _ = Glib.mkdirs(cs(dir), 0o700)
-    // Failing to save is no reason to disturb a calculation.
-    let _ = Glib.file_set(cs("$dir/$name"), cs(text), -1, 0)
+/// Failing to save is no reason to disturb a calculation.
+priv fn write_file(dir: str, name: str, text: str) needs { Sys, std.mem.Arena } {
+    for i in 1..dir.len() + 1 { if i == dir.len() || dir.byte(i) == '/' { let _ = Sys.mkdir(cs(dir[0..i].clone()), 0o700) } }
+    // O_WRONLY, O_CREAT, O_TRUNC and O_CLOEXEC; then all at once in place of the old one.
+    let fd = Sys.open(cs("$dir/$name.new"), 0o2001101, 0o644)
+    if fd < 0 { return }
+    let bytes: Vec<u8> = []
+    bytes.push_str(text)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = Sys.write(fd, bytes[at..])
+        if n <= 0 { break }
+        at += n.to_u64()
+    }
+    let _ = Sys.close(fd)
+    if at == bytes.len() { let _ = Sys.rename(cs("$dir/$name.new"), cs("$dir/$name")) }
 }
 
-priv fn folder(base: std.ffi.CStr) -> str { "${base.to_str() ?? "."}/calculator" }
+/// A variable of the environment; "" when it is not there.
+priv fn from_env(name: str) -> str needs { Sys, std.mem.Arena } {
+    let .Some(s) = Sys.getenv(cs(name)) else { return "" }
+    s.to_str() ?? ""
+}
 
-pub fn cache_folder() -> str needs { Glib } { folder(Glib.cache_dir()) }
-pub fn read_data(name: str) -> str needs { Glib, std.mem.Arena } { read_file("${folder(Glib.data_dir())}/$name") }
-pub fn write_data(name: str, text: str) needs { Glib, std.mem.Arena } { write_file(folder(Glib.data_dir()), name, text) }
-pub fn read_cache(name: str) -> str needs { Glib, std.mem.Arena } { read_file("${folder(Glib.cache_dir())}/$name") }
-pub fn write_cache(name: str, text: str) needs { Glib, std.mem.Arena } { write_file(folder(Glib.cache_dir()), name, text) }
-pub fn read_settings() -> Settings needs { Glib, std.mem.Arena } { Settings.parse(read_file("${folder(Glib.config_dir())}/settings")) }
-pub fn write_settings(s: Settings) needs { Glib, std.mem.Arena } { write_file(folder(Glib.config_dir()), "settings", s.text()) }
+/// One of the user's folders: where a variable says, or else in the home folder.
+priv fn folder(name: str, usual: str) -> str needs { Sys, std.mem.Arena } {
+    let dir = from_env(name)
+    if dir.starts_with("/") { return "$dir/calculator" }
+    "${from_env("HOME")}/$usual/calculator"
+}
+
+priv fn config_folder() -> str needs { Sys, std.mem.Arena } { folder("XDG_CONFIG_HOME", ".config") }
+priv fn data_folder() -> str needs { Sys, std.mem.Arena } { folder("XDG_DATA_HOME", ".local/share") }
+pub fn cache_folder() -> str needs { Sys, std.mem.Arena } { folder("XDG_CACHE_HOME", ".cache") }
+pub fn read_data(name: str) -> str needs { Sys, std.mem.Arena } { read_file("${data_folder()}/$name") }
+pub fn write_data(name: str, text: str) needs { Sys, std.mem.Arena } { write_file(data_folder(), name, text) }
+pub fn read_cache(name: str) -> str needs { Sys, std.mem.Arena } { read_file("${cache_folder()}/$name") }
+pub fn write_cache(name: str, text: str) needs { Sys, std.mem.Arena } { write_file(cache_folder(), name, text) }
+pub fn read_settings() -> Settings needs { Sys, std.mem.Arena } { Settings.parse(read_file("${config_folder()}/settings")) }
+pub fn write_settings(s: Settings) needs { Sys, std.mem.Arena } { write_file(config_folder(), "settings", s.text()) }
+
+/// The program that draws: beside this one, or where installing puts it.
+pub fn brush_path() -> str needs { Sys, std.mem.Arena } {
+    let room: [u8; 4096] = [0; 4096]
+    let n = Sys.readlink(c"/proc/self/exe", mut room, 4096)
+    if n <= 0 { return "calculator-brush" }
+    let end = n.to_u64()
+    while end > 0 && room[end - 1] != '/' { end -= 1 }
+    let dir = std.text.from_utf8_lossy(room[0..end])
+    // X_OK.
+    if Sys.access(cs("${dir}calculator-brush"), 1) == 0 { "${dir}calculator-brush" } else { "${dir}../libexec/calculator-brush" }
+}
+
+// ---- memory --------------------------------------------------------------------------------
+
+priv fn from_hex(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        n = n * 16 + (if c >= 'a' { c - 'a' + 10 } else { c - '0' }).to_u64()
+    }
+    n
+}
+
+/// Let go of all the memory that can be had again: what was freed, the part of the stack below
+/// here, and the pages of the program, its libraries and the catalogues, which are files. Then
+/// `poll`, from here, so that the wait itself brings little of it back.
+pub fn poll_lean(fds: u64, count: u64, ms: i32) -> i32 needs { Sys } {
+    let list = releasable()
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        // MADV_DONTNEED. The program itself comes first in the list, and is needed until the end.
+        let _ = Sys.madvise(list[i].0, list[i].1, 4)
+    }
+    Sys.poll(fds, count, ms)
+}
+
+priv fn releasable() -> Vec<(u64, u64)> needs { Sys } {
+    let list: Vec<(u64, u64)> = []
+    // From within a megabyte below, short of what is in use; never written pages cost nothing.
+    let here: [u8; 8] = [0; 8]
+    let top = Sys.poke_at(mut here, 0, 8) / 4096 * 4096 - 65536
+    let _ = Sys.trim(0)
+    let fd = Sys.open(c"/proc/self/smaps", 0o2000000, 0)
+    if fd < 0 { return list }
+    let room: [u8; 4096] = [0; 4096]
+    let line = ""
+    let (from, to, file) = (0u64, 0u64, false)
+    loop {
+        let n = Sys.read(fd, mut room, 4096)
+        if n <= 0 { break }
+        for i in 0..n.to_u64() {
+            if room[i] != '\n' {
+                line.push_scalar(room[i].to_u32())
+                continue
+            }
+            let word = line.find(" ") ?? 0
+            let dash = line.find("-") ?? word
+            if dash < word {
+                from = from_hex(line[0..dash])
+                to = from_hex(line[dash + 1..word])
+                // Only read, or run: "r--p" and "r-xp", with a path.
+                file = line[word + 1..].starts_with("r-") && line.contains(" /")
+                if line.ends_with("[stack]") && top > from && top < to { list.push((from, top - from)) }
+            } else if (line.starts_with("Anonymous:") || line.starts_with("Swap:")) && !line.ends_with(" 0 kB") {
+                // Written to once, by the loader: not what is in the file.
+                file = false
+            } else if line.starts_with("VmFlags:") && file {
+                list.push((from, to - from))
+            }
+            line = ""
+        }
+    }
+    let _ = Sys.close(fd)
+    list
+}
 
 /// Separators as the locale has them.
-pub fn locale_format() -> Format needs { Glib } {
+pub fn locale_format() -> Format needs { Sys } {
     // RADIXCHAR and THOUSEP.
-    let radix = Glib.langinfo(0x10000).to_str() ?? "."
-    let mark = Glib.langinfo(0x10001).to_str() ?? ""
+    let radix = Sys.langinfo(0x10000).to_str() ?? "."
+    let mark = Sys.langinfo(0x10001).to_str() ?? ""
     Format { radix: if radix == "" { "." } else { radix }, separator: if mark == "" { NARROW_SPACE } else { mark } }
-}
-
-/// The fonts of the interface in one style, best first. fontconfig is asked once, and its answer
-/// kept: loading it here would take more memory than everything else together.
-pub fn font_names(style: str) -> Vec<str> needs { Glib, std.mem.Arena } {
-    let text = read_cache("fonts-$style")
-    if text == "" {
-        let how = match style {
-            "bold" => ":bold"
-            "italic" => ":italic"
-            _ => ""
-        }
-        text = output_of("fc-match -s -f '%{file}\\n' 'Sans:size=11$how'")
-        write_cache("fonts-$style", text)
-    }
-    let v: Vec<str> = []
-    for line in text.lines() { if line != "" { v.push(line.clone()) } }
-    v
 }
 
 /// Keypad keys as digits even with Num Lock off; `0` for any other key.

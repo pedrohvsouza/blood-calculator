@@ -38,8 +38,8 @@ pub struct Mp {
 }
 
 pub extern service Mpc {
-    priv fn g_malloc(n: u64) -> u64 = "g_malloc";
-    priv fn g_free(p: u64) = "g_free";
+    priv fn reserve(n: u64) -> u64 = "malloc";
+    priv fn release(p: u64) = "free";
     priv fn init2(z: u64, prec: i64) = "mpc_init2";
     priv fn clear(z: u64) = "mpc_clear";
     priv fn set(z: u64, x: u64, rnd: i32) -> i32 = "mpc_set";
@@ -107,7 +107,7 @@ pub extern service Mpc {
     priv fn r_underflow() -> i32 = "mpfr_underflow_p";
     priv fn r_overflow() -> i32 = "mpfr_overflow_p";
     priv fn r_clear_flags() = "mpfr_clear_flags";
-    priv fn random_double() -> f64 = "g_random_double";
+    priv fn random_bits() -> u32 = "arc4random";
 }
 
 /// `mpc_t` is two consecutive `mpfr_t` of 32 bytes each: real, then imaginary.
@@ -167,7 +167,7 @@ pub fn Mp.retain2(mut m: Mp, to: u64, x: Num, y: Num) needs { Mpc } {
 pub fn Mp.close(mut m: Mp) needs { Mpc } {
     for c in m.cells {
         Mpc.clear(c)
-        Mpc.g_free(c)
+        Mpc.release(c)
     }
     m.cells = []
     m.used = 0
@@ -180,13 +180,13 @@ pub fn Mp.trim(mut m: Mp, spare: u64) needs { Mpc } {
         let c = m.cells[m.cells.len() - 1]
         m.cells.truncate(m.cells.len() - 1)
         Mpc.clear(c)
-        Mpc.g_free(c)
+        Mpc.release(c)
     }
 }
 
 priv fn cell(mut m: Mp) -> Num needs { Mpc } {
     if m.used == m.cells.len() {
-        let c = Mpc.g_malloc(CELL)
+        let c = Mpc.reserve(CELL)
         Mpc.init2(c, PRECISION)
         m.cells.push(c)
     }
@@ -273,7 +273,7 @@ pub fn Mp.from_f32_bits(mut m: Mp, bits: u32) -> Num needs { Mpc } {
 
 pub fn Mp.random(mut m: Mp) -> Num needs { Mpc } {
     let z = cell(mut m)
-    let _ = Mpc.set_d_d(z.p, Mpc.random_double(), 0.0, 0)
+    let _ = Mpc.set_d_d(z.p, Mpc.random_bits().to_f64() / 4294967296.0 + (Mpc.random_bits() >> 12).to_f64() / 4503599627370496.0, 0.0, 0)
     z
 }
 

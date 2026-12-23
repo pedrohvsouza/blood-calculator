@@ -7,6 +7,10 @@ struct Pane {
     s: Screen
     v: Face
     stale: bool = true
+    /// Counts the times it was painted anew.
+    look: u64 = 0
+    /// The text cursor came or went, and it is not shown yet.
+    blinking: bool = false
 }
 
 struct Desk {
@@ -17,16 +21,24 @@ struct Desk {
     panes: Vec<Pane> = []
     /// The output of the download of exchange rates, -1 while there is none.
     fetch: i32 = -1
+    /// When something last happened, 0 once all has been put away since.
+    busy: i64 = 1
 }
 
+/// How long to keep things at hand after the last thing that happened, in ms.
+priv const PATIENCE: i64 = 2000
+
 /// Run the calculator on the desktop whose socket is at `path`. Returns the exit status.
-pub fn run_window(path: str, equations: Vec<str>, start: Option<Mode>) -> u8 needs { std.sys.Env, Sys, Draw, Keys, Glib, Mpc, Intl, std.mem.Arena } {
+pub fn run_window(path: str, equations: Vec<str>, start: Option<Mode>) -> u8 needs { std.sys.Env, Sys, Mpc, Intl, std.mem.Arena } {
     // A clipboard reader that goes away is no reason to end: SIGPIPE, SIG_IGN.
     let _ = Sys.signal(13, 1)
+    // Nor does anyone ask how the programs started here ended: SIGCHLD.
+    let _ = Sys.signal(17, 1)
     let look = Look.new(read_cache("look"))
-    let p = Painter.new(look.theme(), font_names("regular"), font_names("bold"), font_names("italic"))
-    p.recall(read_cache("characters"))
-    let d = Desk { path: path.clone(), p, look: move look, set: read_settings() }
+    let p = Painter.new(look.theme())
+    // At once, while the rest gets ready.
+    p.wake()
+    let d = Desk { path: path.clone(), p: move p, look: move look, set: read_settings() }
     if start is .Some(m) {
         if mode_width(m) != mode_width(d.set.mode) { d.set.width = mode_width(m).to_i64() }
         d.set.mode = m
@@ -40,7 +52,7 @@ pub fn run_window(path: str, equations: Vec<str>, start: Option<Mode>) -> u8 nee
 }
 
 /// Do what was asked, draw what changed and wait for more; the exit status when that was all.
-priv fn Desk.turn(mut d: Desk) -> Option<u8> needs { Sys, Draw, Keys, Glib, Mpc, Intl, std.mem.Arena } {
+priv fn Desk.turn(mut d: Desk) -> Option<u8> needs { Sys, Mpc, Intl, std.mem.Arena } {
     let next: i64 = 0
     // From the last one: a window that closes leaves the list.
     let k = d.panes.len()
@@ -53,10 +65,11 @@ priv fn Desk.turn(mut d: Desk) -> Option<u8> needs { Sys, Draw, Keys, Glib, Mpc,
         let due = d.show(i)
         if due > 0 && (next == 0 || due < next) { next = due }
     }
+    if d.p.failed > 3 && !d.p.works { return .Some(3) }
     if d.wait(next) { .None } else { .Some(1) }
 }
 
-priv fn Desk.open_window(mut d: Desk, token: str) -> bool needs { Sys, Keys, Glib, Mpc, Intl, std.mem.Arena } {
+priv fn Desk.open_window(mut d: Desk, token: str) -> bool needs { Sys, Mpc, Intl, std.mem.Arena } {
     let set = d.set.clone()
     let height = if set.height >= 460 { set.height } else { 606 }
     let .Some(s) = Screen.open(d.path, intl("Calculator"), APP_ID, set.width.to_i32(), height.to_i32(), token) else { return false }
@@ -77,23 +90,37 @@ priv fn Desk.open_window(mut d: Desk, token: str) -> bool needs { Sys, Keys, Gli
 }
 
 /// Paint a window if its picture is out of date. Returns when it next changes by itself.
-priv fn Desk.show(mut d: Desk, i: u64) -> i64 needs { Sys, Draw, Mpc, Intl, Glib, std.mem.Arena } {
+priv fn Desk.show(mut d: Desk, i: u64) -> i64 needs { Sys, Mpc, Intl, std.mem.Arena } {
     let active = d.panes[i].s.active
+    let tip = d.panes[i].v.tip.clone()
     let (next, changed) = d.panes[i].v.tick(active)
-    if changed { d.panes[i].stale = true }
-    if !d.panes[i].stale { return next }
+    if changed && d.panes[i].v.tip != tip { d.panes[i].stale = true }
+    if !d.panes[i].stale {
+        if !changed && !d.panes[i].blinking { return next }
+        // Only the text cursor: the picture before the last may do.
+        if d.panes[i].s.ready_made(d.panes[i].look, d.panes[i].v.caret) is .Some(k) {
+            d.panes[i].s.present(k)
+            d.panes[i].blinking = false
+            return next
+        }
+        d.panes[i].blinking = true
+    } else {
+        d.panes[i].look += 1
+        d.panes[i].blinking = false
+    }
     let .Some(k) = d.panes[i].s.canvas() else { return next }
     let slot = d.panes[i].s.slots[k]
+    d.forget_gone()
     let (pw, ph) = d.panes[i].s.picture()
     let m = d.panes[i].s.margin().to_f64()
     let w = d.panes[i].s.width.to_f64()
     let h = d.panes[i].s.height.to_f64()
-    d.p.target(slot.at, pw, ph, d.panes[i].s.scale)
-    if slot.bare && m > 0.0 { around(d.p, 0.0, 0.0, w + 2.0 * m, h + 2.0 * m, m, w, h, active) }
-    Draw.save(d.p.c)
-    Draw.shift(d.p.c, m, m)
-    Draw.rect(d.p.c, 0.0, 0.0, w, h)
-    Draw.clip(d.p.c)
+    d.p.target(slot.fd, d.panes[i].s.size, pw, ph, d.panes[i].s.scale)
+    if slot.bare && m > 0.0 { around(mut d.p, 0.0, 0.0, w + 2.0 * m, h + 2.0 * m, m, w, h, active) }
+    d.p.save()
+    d.p.shift(m, m)
+    d.p.rect(0.0, 0.0, w, h)
+    d.p.clip()
     d.panes[i].v.maximized = d.panes[i].s.maximized
     d.panes[i].v.fetching = d.fetch >= 0
     d.panes[i].v.draw(mut d.p, w, h, active)
@@ -101,34 +128,59 @@ priv fn Desk.show(mut d: Desk, i: u64) -> i64 needs { Sys, Draw, Mpc, Intl, Glib
         d.p.ink(0xffffff, if d.p.look.contrast { 0.3 } else { 0.07 })
         d.p.outline(0.0, 0.0, w, h, 15.0, 1.0)
     }
-    Draw.restore(d.p.c)
+    d.p.restore()
     if m > 0.0 {
-        for (x, y) in [(m, m), (m + w - 15.0, m), (m, m + h - 15.0), (m + w - 15.0, m + h - 15.0)] { around(d.p, x, y, 15.0, 15.0, m, w, h, active) }
+        for (x, y) in [(m, m), (m + w - 15.0, m), (m, m + h - 15.0), (m + w - 15.0, m + h - 15.0)] { around(mut d.p, x, y, 15.0, 15.0, m, w, h, active) }
     }
+    if !d.p.done() && d.p.failed < 4 { return clock_ms() + 50 }
+    d.panes[i].s.slots[k].look = d.panes[i].look
+    d.panes[i].s.slots[k].caret = d.panes[i].v.caret
     d.panes[i].s.present(k)
     d.panes[i].stale = false
-    if d.p.learned {
-        d.p.learned = false
-        write_cache("characters", d.p.notes())
-    }
+    d.panes[i].blinking = false
     next
 }
 
+/// Close pictures and keymaps out of use, here and with the painter.
+priv fn Desk.forget_gone(mut d: Desk) needs { Sys } {
+    for i in 0..d.panes.len() {
+        for fd in d.panes[i].s.gone {
+            d.p.forget(fd)
+            d.p.forget_keys(fd)
+            let _ = Sys.close(fd)
+        }
+        d.panes[i].s.gone = []
+    }
+}
+
+/// Nothing has happened for a while: keep only what waiting takes.
+priv fn Desk.put_away(mut d: Desk) needs { Sys, std.mem.Arena } {
+    d.p.sleep()
+    for i in 0..d.panes.len() {
+        d.panes[i].s.lean()
+        let _ = d.panes[i].s.wire.flush()
+        d.panes[i].s.wire.lean()
+    }
+    d.forget_gone()
+    d.p.sleep()
+    d.busy = 0
+}
+
 /// Paint what lies outside the window within a part of its picture: its shadow.
-priv fn around(p: Painter, x: f64, y: f64, w: f64, h: f64, m: f64, ww: f64, wh: f64, active: bool) needs { Draw } {
-    Draw.save(p.c)
-    Draw.rect(p.c, x, y, w, h)
-    Draw.clip(p.c)
-    Draw.rule(p.c, 1)
-    Draw.rect(p.c, 0.0, 0.0, ww + 2.0 * m, wh + 2.0 * m)
+priv fn around(mut p: Painter, x: f64, y: f64, w: f64, h: f64, m: f64, ww: f64, wh: f64, active: bool) {
+    p.save()
+    p.rect(x, y, w, h)
+    p.clip()
+    p.rule(1)
+    p.rect(0.0, 0.0, ww + 2.0 * m, wh + 2.0 * m)
     p.trace(m, m, ww, wh, 15.0)
-    Draw.clip(p.c)
-    Draw.rule(p.c, 0)
+    p.clip()
+    p.rule(0)
     // CAIRO_OPERATOR_SOURCE, then back to OVER.
-    Draw.operator(p.c, 1)
+    p.operator(1)
     p.ink(0, 0.0)
-    Draw.paint(p.c)
-    Draw.operator(p.c, 2)
+    p.paint()
+    p.operator(2)
     if active {
         p.shadow(m, m, ww, wh, 15.0, 0.0, 14.0, 5.0, 0.15)
         p.shadow(m, m, ww, wh, 15.0, 0.0, 5.0, 2.0, 0.1)
@@ -137,12 +189,12 @@ priv fn around(p: Painter, x: f64, y: f64, w: f64, h: f64, m: f64, ww: f64, wh: 
     }
     p.ink(0, if p.look.contrast { 0.8 } else { 0.05 })
     p.round(m - 1.0, m - 1.0, ww + 2.0, wh + 2.0, 16.0)
-    Draw.restore(p.c)
+    p.restore()
 }
 
 /// Wait for something to happen until `until` (0 for ever), and deal with it. `false` when the
 /// desktop is gone.
-priv fn Desk.wait(mut d: Desk, until: i64) -> bool needs { Sys, Draw, Keys, Glib, Mpc, Intl, std.mem.Arena } {
+priv fn Desk.wait(mut d: Desk, until: i64) -> bool needs { Sys, Mpc, Intl, std.mem.Arena } {
     let next = until
     let fds: Vec<i32> = [d.fetch, d.look.fd]
     let ready = false
@@ -154,8 +206,20 @@ priv fn Desk.wait(mut d: Desk, until: i64) -> bool needs { Sys, Draw, Keys, Glib
         if again > 0 && (next == 0 || again < next) { next = again }
         if d.panes[i].s.inputs.len() > 0 || !d.panes[i].v.open { ready = true }
     }
+    let lean = false
+    if !ready && !d.p.composing {
+        let now = clock_ms()
+        // Without `next`, nothing is about to happen by itself.
+        let all = d.busy > 0 && next == 0
+        let end = if all { d.busy + PATIENCE } else if d.p.awake() { d.p.used + PATIENCE } else { 0 }
+        if end > 0 && now >= end {
+            if all { d.put_away() } else { d.p.sleep() }
+            lean = true
+        } else if end > 0 && (next == 0 || end < next) { next = end }
+    }
     let ms: i64 = if ready { 0 } else if next == 0 { -1 } else { std.num.max(next - clock_ms(), 0) }
-    let said = wait_for(fds, ms.to_i32())
+    let said = wait_for(fds, ms.to_i32(), lean)
+    if said.contains(true) || (until > 0 && clock_ms() >= until) { d.busy = clock_ms() }
     if said[1] && d.look.read() {
         d.p.look = d.look.theme()
         write_cache("look", d.look.text())
@@ -182,17 +246,22 @@ priv fn Desk.repaint(mut d: Desk, i: u64) {
     d.panes[i].stale = true
 }
 
-priv fn Desk.take_inputs(mut d: Desk, i: u64) needs { Sys, Draw, Mpc, Intl, Glib, std.mem.Arena } {
+priv fn Desk.take_inputs(mut d: Desk, i: u64) needs { Sys, Mpc, Intl, std.mem.Arena } {
     let inputs = d.panes[i].s.inputs.clone()
     d.panes[i].s.inputs = []
     for x in inputs {
         match x {
-            .Key { symbol, scalar, held } => {
-                d.panes[i].v.key(symbol, scalar, held)
-                d.panes[i].v.awake = clock_ms()
-                d.panes[i].stale = true
+            .Key { press } => {
+                let (fd, size) = (d.panes[i].s.keymap, d.panes[i].s.keymap_size)
+                let (means, again) = d.p.key(fd, size, press)
+                d.panes[i].s.repeats(press.key, again)
+                if means is .Some((symbol, scalar)) {
+                    d.panes[i].v.key(symbol, scalar, press.mods())
+                    d.panes[i].v.awake = clock_ms()
+                    d.panes[i].stale = true
+                }
             }
-            .KeyUp { symbol } => if (symbol == 0xFFE1 || symbol == 0xFFE2) && d.panes[i].v.inverse {
+            .ShiftUp => if d.panes[i].v.inverse {
                 d.panes[i].v.inverse = false
                 d.panes[i].stale = true
             }
@@ -225,7 +294,7 @@ priv fn Desk.take_inputs(mut d: Desk, i: u64) needs { Sys, Draw, Mpc, Intl, Glib
 }
 
 /// Do what a window asks for.
-priv fn Desk.follow(mut d: Desk, i: u64) needs { Sys, Keys, Mpc, Intl, Glib, std.mem.Arena } {
+priv fn Desk.follow(mut d: Desk, i: u64) needs { Sys, Mpc, Intl, std.mem.Arena } {
     if i >= d.panes.len() { return }
     d.panes[i].v.settle()
     let asks = d.panes[i].v.asks.clone()
@@ -272,7 +341,7 @@ priv fn Desk.follow(mut d: Desk, i: u64) needs { Sys, Keys, Mpc, Intl, Glib, std
             }
             .Copy(s) => d.panes[i].s.offer_text(s)
             .Paste => d.panes[i].s.paste()
-            .Open(link) => run_program(["xdg-open", link.clone()])
+            .Open(link) => start_program(["xdg-open", link.clone()], -1, -1)
             .Width(w) => d.panes[i].s.widen(w)
             .Move => d.panes[i].s.move_window()
             .Minimize => d.panes[i].s.minimize()
@@ -284,6 +353,13 @@ priv fn Desk.follow(mut d: Desk, i: u64) needs { Sys, Keys, Mpc, Intl, Glib, std
     if d.panes[i].v.open { return }
     if d.panes.len() == 1 || !d.closing_all() { d.remember(i) }
     let gone = d.panes.remove(i) catch { _ => return }
+    for fd in gone.s.gone {
+        d.p.forget(fd)
+        d.p.forget_keys(fd)
+        let _ = Sys.close(fd)
+    }
+    for x in gone.s.slots { d.p.forget(x.fd) }
+    d.p.forget_keys(gone.s.keymap)
     gone.s.close()
     gone.v.pad.e.close()
 }
@@ -295,7 +371,7 @@ priv fn Desk.closing_all(d: Desk) -> bool {
 }
 
 /// Leave a window's state in the settings, for the next one opened.
-priv fn Desk.remember(mut d: Desk, i: u64) needs { Glib, std.mem.Arena } {
+priv fn Desk.remember(mut d: Desk, i: u64) needs { Sys, std.mem.Arena } {
     d.set.mode = d.panes[i].v.mode
     d.set.base = d.panes[i].v.prog_base
     d.set.category = d.panes[i].v.set.category.clone()
@@ -314,7 +390,7 @@ priv fn Desk.remember(mut d: Desk, i: u64) needs { Glib, std.mem.Arena } {
 // Read from the cache the first time one is needed, and downloaded then if they are older than
 // the preferences allow. A calculator that never meets a currency never does either.
 
-priv fn read_rates(mut v: Face) needs { Sys, Mpc, Glib, std.mem.Arena } {
+priv fn read_rates(mut v: Face) needs { Sys, Mpc, std.mem.Arena } {
     let files: Vec<str> = []
     for name in RATE_FILES { files.push(read_cache(name)) }
     v.pad.e.load_rates(files)
@@ -323,7 +399,7 @@ priv fn read_rates(mut v: Face) needs { Sys, Mpc, Glib, std.mem.Arena } {
 }
 
 /// Have the rates in memory, and up to date: at once if `force`, else when they have aged.
-priv fn Desk.need_rates(mut d: Desk, i: u64, force: bool) needs { Sys, Mpc, Intl, Glib, std.mem.Arena } {
+priv fn Desk.need_rates(mut d: Desk, i: u64, force: bool) needs { Sys, Mpc, Intl, std.mem.Arena } {
     if d.panes[i].v.pad.e.rates.is_empty() {
         read_rates(mut d.panes[i].v)
         if d.panes[i].v.pad.e.rates.len() > 0 { d.panes[i].v.rates_came() }
@@ -342,7 +418,7 @@ priv fn seconds() -> u64 needs { Sys } {
 
 /// Start downloading, with curl rather than an HTTP library kept in memory for a request a week.
 /// Its output, which is empty, closes when it is done.
-priv fn fetch_rates() -> i32 needs { Glib, std.mem.Arena } {
+priv fn fetch_rates() -> i32 needs { Sys, std.mem.Arena } {
     let dir = cache_folder()
     let args: Vec<str> = ["curl", "--silent", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "30", "--max-filesize", "4000000"]
     for i in 0..RATE_FILES.len() {
@@ -350,10 +426,10 @@ priv fn fetch_rates() -> i32 needs { Glib, std.mem.Arena } {
         args.push("$dir/new-${RATE_FILES[i]}")
         args.push(RATE_URLS[i].clone())
     }
-    start_program(args)
+    listen_to(args)
 }
 
-priv fn Desk.fetched(mut d: Desk) needs { Sys, Mpc, Intl, Glib, std.mem.Arena } {
+priv fn Desk.fetched(mut d: Desk) needs { Sys, Mpc, Intl, std.mem.Arena } {
     let _ = Sys.close(d.fetch)
     d.fetch = -1
     // Each file stands by itself: keep the ones that came.
@@ -383,7 +459,7 @@ priv fn Desk.fetched(mut d: Desk) needs { Sys, Mpc, Intl, Glib, std.mem.Arena } 
 }
 
 /// The rates are here: show them, and solve what waited for them.
-priv fn Face.rates_came(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn Face.rates_came(mut v: Face) needs { Mpc, Intl, Sys, std.mem.Arena } {
     v.refresh_converter()
     if v.waiting && v.pad.no_rate && v.pad.e.rates.len() > 0 { v.pad.solve() }
     v.waiting = false

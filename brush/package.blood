@@ -1,0 +1,16 @@
+Package {
+    name: "calculator-brush"
+    version: "0.1.0"
+    src: "src"
+    entry: "brush.main"
+    ffi: Ffi {
+        symbols: [
+            "cairo_*", "FT_*", "hb_*", "xkb_*",
+            "recvmsg", "write", "read", "open", "close", "mkdir", "rename", "mmap", "munmap", "memcpy", "calloc",
+            "popen", "pclose", "fread", "setlocale",
+        ]
+        linux: Link {
+            libs: ["cairo", "freetype", "harfbuzz", "xkbcommon"]
+        }
+    }
+}

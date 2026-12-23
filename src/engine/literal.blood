@@ -146,19 +146,19 @@ priv fn read_digits(mut m: Mp, z: Num, s: str, from: u64, base: i64) -> u64 need
 priv fn sexagesimal_value(mut m: Mp, text: str) -> Option<Num> needs { Mpc } {
     let s = text.replace("′", "'").replace("’", "'").replace("''", "\"").replace("″", "\"").replace("”", "\"")
     let cut_at = s.split_once("°") catch { _ => return .None }
-    let before: view str = cut_at.before
-    let after: view str = cut_at.after
+    let before = cut_at.before.clone()
+    let after = cut_at.after.clone()
     let .Some(degrees) = m.parse(before, 10) else { return .None }
     if after == "" { return .Some(degrees) }
     let cut = after.find("'") ?? after.len()
-    let minutes: view str = after[0..cut]
+    let minutes = after[0..cut].clone()
     let .Some(mins) = m.parse(minutes, 10) else { return .None }
     let part = m.div_int(mins, 60)
     let z = m.add(degrees, part)
     if cut + 1 >= after.len() { return .Some(z) }
     let stop = if after.ends_with("\"") { after.len() - 1 } else { after.len() }
     if stop <= cut { return .None }
-    let seconds: view str = after[cut + 1..stop]
+    let seconds = after[cut + 1..stop].clone()
     let .Some(secs) = m.parse(seconds, 10) else { return .None }
     part = m.div_int(secs, 3600)
     .Some(m.add(z, part))

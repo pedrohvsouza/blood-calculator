@@ -1,0 +1,270 @@
+namespace brush
+
+// The part of Calculator that draws and that knows the keyboard: it needs cairo, FreeType, HarfBuzz
+// and xkbcommon, whose memory would outweigh everything else. So it is a program of its own, which
+// the calculator starts when there is something to draw and lets go of soon after.
+//
+// It is told what to do on its descriptor 3: numbers of 64 bits, first which `op`eration, then what
+// it needs, and the bytes of a text after their count. src/view/paint.blood is the other end.
+
+pub extern service Sys {
+    fn recvmsg(fd: i32, message: u64, flags: i32) -> i64 = "recvmsg";
+    fn write(fd: i32, bytes: [u8]) -> i64 = "write";
+    fn read(fd: i32, @ptr mut to: [u8], n: u64) -> i64 = "read";
+    fn open(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "open";
+    fn close(fd: i32) -> i32 = "close";
+    fn mkdir(path: std.ffi.CStr, mode: u32) -> i32 = "mkdir";
+    fn rename(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "rename";
+    fn mmap(at: u64, size: u64, access: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
+    fn munmap(at: u64, size: u64) -> i32 = "munmap";
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    /// Copy bytes to an address.
+    fn poke(to: u64, bytes: [u8]) -> u64 = "memcpy";
+    /// Copy bytes from an address.
+    fn peek(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
+    fn popen(command: std.ffi.CStr, how: std.ffi.CStr) -> u64 = "popen";
+    fn fread(@ptr mut to: [u8], size: u64, n: u64, from: u64) -> u64 = "fread";
+    fn pclose(p: u64) -> i32 = "pclose";
+    fn setlocale(category: i32, name: std.ffi.CStr) -> std.ffi.CStr = "setlocale";
+}
+
+priv const ROOM: u64 = 32768
+priv const FD: i32 = 3
+
+/// What has arrived and is not used yet.
+struct Orders {
+    /// Zeroed memory for `msghdr` (at 0), `iovec` (64), control (128) and data (512).
+    mem: u64
+    data: Vec<u8> = []
+    at: u64 = 0
+    fds: Vec<i32> = []
+    over: bool = false
+}
+
+/// Pictures shared with the calculator, by the numbers it gave them.
+struct Sheet { id: f64, at: u64, size: u64 }
+
+priv fn put_u64(mut b: Vec<u8>, x: u64) { b.push_u64_le(x) }
+
+/// Wait until there are `n` more bytes. `false` when the calculator is done with us.
+priv fn Orders.need(mut o: Orders, n: u64) -> bool needs { Sys } {
+    if o.at > 0 && o.data.len() - o.at < n {
+        o.data.drop_front(o.at)
+        o.at = 0
+    }
+    while o.data.len() - o.at < n {
+        let h: Vec<u8> = []
+        for x in [0u64, 0, o.mem + 64, 1, o.mem + 128, 256, 0] { put_u64(mut h, x) }
+        let _ = Sys.poke(o.mem, h)
+        let v: Vec<u8> = []
+        put_u64(mut v, o.mem + 512)
+        put_u64(mut v, ROOM)
+        let _ = Sys.poke(o.mem + 64, v)
+        // MSG_CMSG_CLOEXEC.
+        let got = Sys.recvmsg(FD, o.mem, 0x40000000)
+        if got <= 0 {
+            o.over = true
+            return false
+        }
+        let more: Vec<u8> = Vec.filled(got.to_u64(), 0)
+        let _ = Sys.peek(mut more, o.mem + 512, got.to_u64())
+        o.data.push_bytes(more)
+        let size: [u8; 8] = [0; 8]
+        let _ = Sys.peek(mut size, o.mem + 40, 8)
+        let c: Vec<u8> = Vec.filled(256, 0)
+        let _ = Sys.peek(mut c, o.mem + 128, 256)
+        if std.bytes.load_u32_le(size, 0) >= 20 {
+            let end = std.num.min(std.bytes.load_u32_le(c, 0).to_u64(), 256)
+            let at: u64 = 16
+            while at + 4 <= end {
+                o.fds.push(std.bytes.load_u32_le(c, at).to_i32())
+                at += 4
+            }
+        }
+    }
+    true
+}
+
+priv fn Orders.num(mut o: Orders) -> f64 needs { Sys } {
+    if !o.need(8) { return 0.0 }
+    o.at += 8
+    f64.from_bits(std.bytes.load_u64_le(o.data, o.at - 8))
+}
+
+priv fn Orders.text(mut o: Orders) -> str needs { Sys } {
+    let n = o.num().to_u64()
+    if n == 0 || !o.need(n) { return "" }
+    o.at += n
+    std.text.from_utf8_lossy(o.data[o.at - n..o.at])
+}
+
+priv fn Orders.fd(mut o: Orders) -> i32 { if o.fds.is_empty() { -1 } else { o.fds.remove(0) ?? -1 } }
+
+priv fn answer(numbers: [f64]) needs { Sys } {
+    let b: Vec<u8> = []
+    for x in numbers { b.push_u64_le(x.to_bits()) }
+    let _ = Sys.write(FD, b)
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 { return 2 }
+    provide { Sys, Draw, Keys, std.mem.Arena } { serve(args[0], args[1]) }
+    0
+}
+
+/// `cache`: the folder for what is slow to find out. `locale`: for the sequences of the compose key.
+priv fn serve(cache: str, locale: str) needs { Sys, Draw, Keys, std.mem.Arena } {
+    let o = Orders { mem: Sys.calloc(1, 512 + ROOM) }
+    let p = Painter.new(font_names(cache, "regular"), font_names(cache, "bold"), font_names(cache, "italic"))
+    p.recall(read_file("$cache/characters"))
+    let k = Keyboard {}
+    let sheets: Vec<Sheet> = []
+    // Each order has an arena of its own: what it lends to the libraries is gone after it.
+    let on = true
+    while on { provide { std.mem.Arena } { on = obey(mut o, mut p, mut k, mut sheets, cache, locale) } }
+}
+
+/// Do the next thing asked. `false` when that was all.
+priv fn obey(mut o: Orders, mut p: Painter, mut k: Keyboard, mut sheets: Vec<Sheet>, cache: str, locale: str) -> bool needs { Sys, Draw, Keys, std.mem.Arena } {
+    let op = o.num().to_u64()
+    if o.over { return false }
+    match op {
+        1 => Draw.save(p.c)
+        2 => Draw.restore(p.c)
+        3 => Draw.shift(p.c, o.num(), o.num())
+        4 => Draw.operator(p.c, o.num().to_i32())
+        5 => Draw.rgba(p.c, o.num(), o.num(), o.num(), o.num())
+        6 => Draw.paint(p.c)
+        7 => Draw.paint_alpha(p.c, o.num())
+        8 => Draw.group(p.c)
+        9 => Draw.ungroup(p.c)
+        10 => Draw.fill(p.c)
+        11 => Draw.clip(p.c)
+        12 => Draw.rect(p.c, o.num(), o.num(), o.num(), o.num())
+        13 => p.trace(o.num(), o.num(), o.num(), o.num(), o.num(), o.num())
+        14 => Draw.move_to(p.c, o.num(), o.num())
+        15 => Draw.line_to(p.c, o.num(), o.num())
+        16 => Draw.curve_to(p.c, o.num(), o.num(), o.num(), o.num(), o.num(), o.num())
+        17 => Draw.close(p.c)
+        18 => Draw.rule(p.c, o.num().to_i32())
+        19 => {
+            let (x, y, size, flip) = (o.num(), o.num(), o.num(), o.num())
+            p.icon(o.text(), x, y, size, flip != 0.0)
+        }
+        20 => {
+            let (x, y, px, font) = (o.num(), o.num(), o.num(), o.num().to_u64())
+            let _ = p.text(o.text(), x, y, px, font, false)
+        }
+        21 => {
+            let (px, font) = (o.num(), o.num().to_u64())
+            let w = p.text(o.text(), 0.0, 0.0, px, font, true)
+            answer([w, p.rise, p.fall])
+        }
+        22 => p.shadow(o.num(), o.num(), o.num(), o.num(), o.num(), o.num(), o.num(), o.num(), o.num())
+        23 => {
+            let id = o.num()
+            let (from, w, h, scale) = (o.num().to_u64(), o.num().to_i32(), o.num().to_i32(), o.num())
+            for s in sheets { if s.id == id { p.target(s.at + from, w, h, scale) } }
+        }
+        24 => {
+            let (id, size) = (o.num(), o.num().to_u64())
+            let fd = o.fd()
+            // Readable and writable, shared.
+            let at = Sys.mmap(0, size, 3, 1, fd, 0)
+            let _ = Sys.close(fd)
+            if at == 0xFFFF_FFFF_FFFF_FFFF { return false }
+            sheets.push(Sheet { id, at, size })
+        }
+        25 => {
+            p.done()
+            answer([0.0])
+            if p.learned {
+                p.learned = false
+                write_file(cache, "characters", p.notes())
+            }
+        }
+        26 => k.load(o.fd(), o.num().to_u64(), locale)
+        27 => {
+            let (key, held, latched, locked, group) = (o.num().to_u32(), o.num().to_u32(), o.num().to_u32(), o.num().to_u32(), o.num().to_u32())
+            let a = k.press(key, held, latched, locked, group)
+            answer([a.0, a.1, a.2, a.3])
+        }
+        28 => {
+            let id = o.num()
+            for i in 0..sheets.len() { if sheets[i].id == id {
+                p.done()
+                let _ = Sys.munmap(sheets[i].at, sheets[i].size)
+                sheets[i].id = -1.0
+            } }
+        }
+        _ => return false
+    }
+    true
+}
+
+// ---- files ---------------------------------------------------------------------------------
+
+pub fn cs(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) ?? c"" }
+
+priv fn read_file(path: str) -> str needs { Sys } {
+    provide { std.mem.Arena } {
+        // O_CLOEXEC.
+        let fd = Sys.open(cs(path), 0o2000000, 0)
+        if fd < 0 { return "" }
+        let all: Vec<u8> = []
+        let room: Vec<u8> = Vec.filled(16384, 0)
+        loop {
+            let n = Sys.read(fd, mut room, 16384)
+            if n <= 0 { break }
+            all.push_bytes(room[0..n.to_u64()])
+        }
+        let _ = Sys.close(fd)
+        std.text.from_utf8_lossy(all)
+    }
+}
+
+/// Failing to save is no reason to disturb a drawing.
+priv fn write_file(dir: str, name: str, text: str) needs { Sys } {
+    provide { std.mem.Arena } {
+        let _ = Sys.mkdir(cs(dir), 0o700)
+        // O_WRONLY, O_CREAT, O_TRUNC and O_CLOEXEC.
+        let fd = Sys.open(cs("$dir/$name.new"), 0o2001101, 0o644)
+        if fd < 0 { return }
+        let bytes: Vec<u8> = []
+        for i in 0..text.len() { bytes.push(text.byte(i)) }
+        let whole = Sys.write(fd, bytes) == bytes.len().to_i64()
+        let _ = Sys.close(fd)
+        if whole { let _ = Sys.rename(cs("$dir/$name.new"), cs("$dir/$name")) }
+    }
+}
+
+/// The fonts of the interface in one style, best first. fontconfig is asked once, and its answer
+/// kept: it takes longer than everything else together.
+priv fn font_names(cache: str, style: str) -> Vec<str> needs { Sys } {
+    let text = read_file("$cache/fonts-$style")
+    if text == "" {
+        let how = match style {
+            "bold" => ":bold"
+            "italic" => ":italic"
+            _ => ""
+        }
+        provide { std.mem.Arena } {
+            let from = Sys.popen(cs("fc-match -s -f '%{file}\\n' 'Sans:size=11$how'"), c"re")
+            if from == 0 { return [] }
+            let all: Vec<u8> = []
+            let room: Vec<u8> = Vec.filled(4096, 0)
+            loop {
+                let n = Sys.fread(mut room, 1, 4096, from)
+                if n == 0 { break }
+                all.push_bytes(room[0..n])
+            }
+            let _ = Sys.pclose(from)
+            text = std.text.from_utf8_lossy(all)
+        }
+        write_file(cache, "fonts-$style", text)
+    }
+    let v: Vec<str> = []
+    for line in text.lines() { if line != "" { v.push(line.clone()) } }
+    v
+}

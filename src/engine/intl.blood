@@ -2,9 +2,8 @@ namespace calculator
 
 /// Translations come from GNOME Calculator's own message catalogue when the system has it.
 pub extern service Intl {
-    priv fn dgettext(domain: std.ffi.CStr, id: std.ffi.CStr) -> std.ffi.CStr = "g_dgettext";
-    priv fn dpgettext(domain: std.ffi.CStr, ctx: std.ffi.CStr, id: std.ffi.CStr) -> std.ffi.CStr = "g_dpgettext2";
-    priv fn dngettext(domain: std.ffi.CStr, one: std.ffi.CStr, many: std.ffi.CStr, n: u64) -> std.ffi.CStr = "g_dngettext";
+    priv fn dgettext(domain: std.ffi.CStr, id: std.ffi.CStr) -> std.ffi.CStr = "dgettext";
+    priv fn dngettext(domain: std.ffi.CStr, one: std.ffi.CStr, many: std.ffi.CStr, n: u64) -> std.ffi.CStr = "dngettext";
 }
 
 /// `id` in the user's language; `id` itself when there is no translation.
@@ -28,11 +27,9 @@ priv fn intl_from(domain: std.ffi.CStr, id: str) -> str needs { Intl } {
 
 /// `intl` for a word whose meaning needs a context.
 pub fn intl_in(context: str, id: str) -> str needs { Intl } {
-    provide { std.mem.Arena } {
-        let x = std.ffi.CStr.from_str(context) catch { _ => return id.clone() }
-        let c = std.ffi.CStr.from_str(id) catch { _ => return id.clone() }
-        Intl.dpgettext(c"gnome-calculator", x, c).to_str() ?? id.clone()
-    }
+    // How catalogues write a context; without a translation all of it comes back.
+    let s = intl("$context\u{4}$id")
+    if s.contains("\u{4}") { id.clone() } else { s }
 }
 
 pub fn intl_n(one: str, many: str, n: u64) -> str needs { Intl } {

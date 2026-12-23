@@ -91,10 +91,10 @@ priv fn vivid_parts(rgb: u32, to: f64, up: bool) -> [f64; 3] {
 }
 
 /// The text colour, so opaque.
-pub fn Painter.fg(p: Painter, a: f64) needs { Draw } { p.ink(p.look.text, a * p.look.strong) }
+pub fn Painter.fg(mut p: Painter, a: f64) { p.ink(p.look.text, a * p.look.strong) }
 
 /// The accent as text, `a` opaque: brighter than a screen shows where it lets the window through.
-pub fn Painter.glow(p: Painter, a: f64) needs { Draw } {
+pub fn Painter.glow(mut p: Painter, a: f64) {
     let c = p.look.glow
     let over = std.f64.max(std.f64.max(c[0], c[1]), std.f64.max(c[2], 1.0))
     // As opaque as its brightest part needs, with the others darkened to match.
@@ -102,36 +102,19 @@ pub fn Painter.glow(p: Painter, a: f64) needs { Draw } {
     let behind: [f64; 3] = [(p.look.window >> 16 & 255).to_f64() / 255.0, (p.look.window >> 8 & 255).to_f64() / 255.0, (p.look.window & 255).to_f64() / 255.0]
     let v: [f64; 3] = [0.0; 3]
     for i in 0..3 { v[i] = std.f64.clamp((c[i] * a + behind[i] * (wide - a)) / wide, 0.0, 1.0) }
-    Draw.rgba(p.c, v[0], v[1], v[2], std.f64.min(wide, 1.0))
+    p.rgba(v[0], v[1], v[2], std.f64.min(wide, 1.0))
 }
 
 /// The colour of a separator, `k` times as dark.
-pub fn Painter.line(p: Painter, k: f64) needs { Draw } {
+pub fn Painter.line(mut p: Painter, k: f64) {
     if p.look.contrast { p.fg(p.look.border * k) } else { p.ink(0x000006, p.look.shade * k) }
 }
 
 /// The outline of a rounded box, `wide` pixels inside its edge.
-pub fn Painter.outline(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64, wide: f64) needs { Draw } {
-    Draw.rule(p.c, 1)
+pub fn Painter.outline(mut p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64, wide: f64) {
+    p.rule(1)
     p.trace(x, y, w, h, r)
     p.trace(x + wide, y + wide, w - 2.0 * wide, h - 2.0 * wide, std.f64.max(r - wide, 0.0))
-    Draw.fill(p.c)
-    Draw.rule(p.c, 0)
-}
-
-/// A soft shadow around a rounded box: `blur` as in CSS, grown by `spread` and lowered by `down`.
-pub fn Painter.shadow(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64, down: f64, blur: f64, spread: f64, a: f64) needs { Draw } {
-    // Rings whose opacities add up to the shadow's fall from inside to outside.
-    let steps = std.num.max((blur / 1.5).to_u64(), 3)
-    let done = 0.0
-    for i in 0..steps {
-        let t = (i.to_f64() + 0.5) / steps.to_f64()
-        let grow = spread + blur / 2.0 - blur * t
-        // What is on top already lets through 1 - done.
-        let want = a * std.f64.smoothstep(0.0, 1.0, (i + 1).to_f64() / steps.to_f64())
-        let layer = 1.0 - (1.0 - want) / (1.0 - done)
-        done = want
-        p.ink(0x000006, layer)
-        if w + 2.0 * grow > 0.0 { p.round(x - grow, y - grow + down, w + 2.0 * grow, h + 2.0 * grow, std.f64.max(r + grow, 0.0)) }
-    }
+    p.pour()
+    p.rule(0)
 }

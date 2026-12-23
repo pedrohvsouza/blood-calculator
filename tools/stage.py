@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """A Wayland compositor of one window, for tests: it runs the calculator, acts on it and keeps pictures.
 stage.py PROGRAM[ ARGS] -- ACTION...
-  other ACTION... end (in the next window) | type TEXT | text (of the clipboard) | key [ctrl+][alt+][shift+]NAME | click X Y | move X Y | wheel X Y N | size W H | shot FILE.png | mem"""
+  other ACTION... end (in the next window) | type TEXT | text (of the clipboard) | key [ctrl+][alt+][shift+]NAME | click X Y | move X Y | wheel X Y N | size W H | shot FILE.png | mem | serve SECONDS | hold NAME SECONDS | lag NAME (ms until a key shows)"""
 import sys, os, socket, struct, mmap, tempfile, subprocess, time, array, select, ctypes
 from ctypes import c_void_p as P, c_char_p as S, c_uint32 as U
 from PIL import Image
@@ -9,7 +9,7 @@ at = sys.argv.index('--'); cmd = sys.argv[1:at]; acts = sys.argv[at + 1:]
 X = ctypes.CDLL('libxkbcommon.so.0')
 for f in ('xkb_context_new', 'xkb_keymap_new_from_names', 'xkb_keymap_get_as_string'): getattr(X, f).restype = P
 class Names(ctypes.Structure): _fields_ = [(n, S) for n in ('rules', 'model', 'layout', 'variant', 'options')]
-km = X.xkb_keymap_new_from_names(P(X.xkb_context_new(0)), ctypes.byref(Names(b'evdev', b'pc105', b'us', b'', b'')), 0)
+km = X.xkb_keymap_new_from_names(P(X.xkb_context_new(0)), ctypes.byref(Names(b'evdev', b'pc105', os.environ.get('STAGE_LAYOUT', 'us').encode(), b'', b'')), 0)
 KEYMAP = ctypes.string_at(X.xkb_keymap_get_as_string(P(km), 1)) + b'\0'
 SYM = {}
 X.xkb_keymap_key_get_syms_by_level.argtypes = [P, U, U, U, ctypes.POINTER(ctypes.POINTER(U))]
@@ -116,12 +116,24 @@ def perform(acts):
             if a == 'wheel': ev(one('wl_pointer'), 4, struct.pack('<IIi', 0, 0, int(next(it)) * 256))
         elif a == 'size': size[:] = int(next(it)), int(next(it)); configure()
         elif a == 'rclick': move(int(next(it)), int(next(it))); pump(.02); [ev(one('wl_pointer'), 3, struct.pack('<4I', 7, 0, 0x111, s)) for s in (1, 0)]
+        elif a in ('serve', 'hold', 'lag'):
+            name = next(it) if a != 'serve' else ''; n = count; t = time.time(); kb = one('wl_keyboard')
+            code = SYM[X.xkb_utf32_to_keysym(ord(name)) if len(name) == 1 else X.xkb_keysym_from_name(name.encode(), 0)][0] if name else 0
+            if name: ev(kb, 3, struct.pack('<4I', 1, 0, code, 1))
+            if a == 'lag':
+                while count == n and not dead and time.time() < t + 2: pump(.0005)
+                print(f'lag {(time.time() - t) * 1000:.1f} ms')
+            else:
+                end = t + float(next(it))
+                while time.time() < end and not dead: pump(.01)
+            if name: ev(kb, 3, struct.pack('<4I', 1, 0, code, 0))
         elif a == 'wait': time.sleep(float(next(it))); pump()
         elif a == 'text':
             r, w = os.pipe(); m = 'text/plain'; ev(copied, 1, s4(m), w); os.close(w); pump(); print('clipboard:', os.read(r, 9999).decode())
         elif a == 'mem':
             pump(); r = dict(l.split()[:2] for l in open(f'/proc/{app.pid}/smaps_rollup') if ':' in l and 'kB' in l); st = open(f'/proc/{app.pid}/stat').read().split()
-            print({k: int(r[k + ':']) for k in ('Pss', 'Private_Dirty', 'Shared_Dirty')}, 'cpu_ms', 10 * (int(st[13]) + int(st[14])), 'pictures', count)
+            helpers = open(f'/proc/{app.pid}/task/{app.pid}/children').read().split()
+            print({k: int(r[k + ':']) for k in ('Pss', 'Private_Dirty', 'Shared_Dirty')}, 'cpu_ms', 10 * (int(st[13]) + int(st[14])), 'pictures', count, 'helpers', len(helpers))
         elif a == 'shot':
             pump(); m, off, w, h, st = bufs[shown[one('wl_surface')]]
             keep(Image.frombuffer('RGBA', (w, h), m[off:off + st * h], 'raw', 'BGRA', st, 1), next(it))

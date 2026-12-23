@@ -5,7 +5,7 @@ namespace calculator
 /// The width a mode opens with.
 pub fn mode_width(m: Mode) -> i32 { if m == Mode.Basic || m == Mode.Conversion { 360 } else { 700 } }
 
-pub fn Face.show_mode(mut v: Face, mode: Mode) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.show_mode(mut v: Face, mode: Mode) needs { Mpc, Intl, Sys, std.mem.Arena } {
     v.mode = mode
     v.page = 1
     v.from_finance = false
@@ -26,7 +26,7 @@ priv fn set_base(mut v: Face, base: i64) needs { Mpc, Intl } {
 }
 
 /// `=`, with the exchange rates brought in if the calculation turns out to need them.
-pub fn Face.calculate(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.calculate(mut v: Face) needs { Mpc, Intl, Sys, std.mem.Arena } {
     v.pad.solve()
     if v.pad.no_rate && v.pad.e.rates.is_empty() {
         v.asks.push(.Rates)
@@ -35,13 +35,13 @@ pub fn Face.calculate(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
 }
 
 /// Follow a change in the settings, whoever made it.
-pub fn Face.apply_settings(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.apply_settings(mut v: Face) needs { Mpc, Intl, Sys, std.mem.Arena } {
     v.pad.adopt(v.set)
     v.redo_rows()
     v.refresh_converter()
 }
 
-priv fn settings_changed(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn settings_changed(mut v: Face) needs { Mpc, Intl, Sys, std.mem.Arena } {
     v.apply_settings()
     v.asks.push(.Settings)
 }
@@ -137,7 +137,7 @@ priv fn open_menu(mut v: Face, name: str) {
 }
 
 /// Offer the choices for a unit, a category or a preference.
-priv fn open_choices(mut v: Face, what: str) needs { Intl, Glib, std.mem.Arena } {
+priv fn open_choices(mut v: Face, what: str) needs { Intl, Sys, std.mem.Arena } {
     let l = Layer { name: "pick", page: what.clone() }
     match what {
         "kind" => {
@@ -168,7 +168,7 @@ priv fn open_choices(mut v: Face, what: str) needs { Intl, Glib, std.mem.Arena }
     }
 }
 
-priv fn chose(mut v: Face, k: u64) needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn chose(mut v: Face, k: u64) needs { Mpc, Intl, Sys, std.mem.Arena } {
     let l = v.layers.pop() catch { _ => return }
     v.focus = ""
     match l.page {
@@ -195,7 +195,7 @@ priv fn chose(mut v: Face, k: u64) needs { Mpc, Intl, Glib, std.mem.Arena } {
 }
 
 /// What a dialog or a popover does. `false` for what is not theirs.
-priv fn layer_act(mut v: Face, name: str, arg: str) -> bool needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn layer_act(mut v: Face, name: str, arg: str) -> bool needs { Mpc, Intl, Sys, std.mem.Arena } {
     if v.layers.is_empty() { return false }
     let i = v.layers.len() - 1
     let functions = v.layers[i].name == "function"
@@ -262,7 +262,7 @@ priv fn layer_act(mut v: Face, name: str, arg: str) -> bool needs { Mpc, Intl, G
     true
 }
 
-pub fn Face.act(mut v: Face, name: str, arg: str) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.act(mut v: Face, name: str, arg: str) needs { Mpc, Intl, Sys, std.mem.Arena } {
     if layer_act(mut v, name, arg) { return }
     // What a menu offers closes it.
     if name != "choose" && name != "refresh-rates" { v.layers = [] }
@@ -357,7 +357,7 @@ pub fn Face.act(mut v: Face, name: str, arg: str) needs { Mpc, Intl, Glib, std.m
 }
 
 /// Change the mode, and the window's width with it.
-pub fn Face.go(mut v: Face, m: Mode) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.go(mut v: Face, m: Mode) needs { Mpc, Intl, Sys, std.mem.Arena } {
     if v.mode == m { return }
     v.show_mode(m)
     v.asks.push(.Width(mode_width(m)))
@@ -375,7 +375,7 @@ priv fn copy(mut v: Face) {
 }
 
 /// Text from the clipboard, in one line.
-pub fn Face.paste(mut v: Face, text: str) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.paste(mut v: Face, text: str) needs { Mpc, Intl, Sys, std.mem.Arena } {
     let s = text.trim().replace("\n", " ")
     if s == "" { return }
     if v.layers.len() > 0 {
@@ -426,7 +426,7 @@ priv fn refusal(v: Face, name: str, functions: bool) -> str needs { Intl } {
 }
 
 /// A field of a layer was edited.
-priv fn field_edited(mut v: Face, i: u64) needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn field_edited(mut v: Face, i: u64) needs { Mpc, Intl, Sys, std.mem.Arena } {
     let name = v.layers[i].name.clone()
     if name == "memory" || name == "function" {
         for k in 0..v.layers[i].fields[0].text.len() { if v.layers[i].fields[0].text[k] == ' ' { v.layers[i].fields[0].text[k] = '_' } }
@@ -488,7 +488,7 @@ priv fn form_done(mut v: Face, i: u64) needs { Mpc, Intl } {
 
 // ---- keyboard ------------------------------------------------------------------------------
 
-pub fn Face.key(mut v: Face, symbol: u32, scalar: u32, held: u32) needs { Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.key(mut v: Face, symbol: u32, scalar: u32, held: u32) needs { Mpc, Intl, Sys, std.mem.Arena } {
     v.tip = ""
     v.busy = true
     // Shift shows the inverse functions.
@@ -531,7 +531,7 @@ pub fn Face.key(mut v: Face, symbol: u32, scalar: u32, held: u32) needs { Mpc, I
 }
 
 /// The keys that work wherever the focus is in the window. `false` for any other.
-priv fn shortcut(mut v: Face, key: u32, held: u32) -> bool needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn shortcut(mut v: Face, key: u32, held: u32) -> bool needs { Mpc, Intl, Sys, std.mem.Arena } {
     let mods = held & (HELD_CTRL | HELD_ALT)
     let (name, arg) = if mods == HELD_CTRL | HELD_ALT {
         match key {
@@ -571,7 +571,7 @@ priv fn shortcut(mut v: Face, key: u32, held: u32) -> bool needs { Mpc, Intl, Gl
 }
 
 /// A key in the display with a meaning of its own.
-priv fn press(mut v: Face, pressed: u32, scalar: u32, held: u32) -> bool needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn press(mut v: Face, pressed: u32, scalar: u32, held: u32) -> bool needs { Mpc, Intl, Sys, std.mem.Arena } {
     let mods = held & (HELD_CTRL | HELD_ALT)
     let key = pressed
     if (key == 0xFF1B && mods == 0) || (key == 0xFFFF && mods & HELD_CTRL != 0) {
@@ -704,7 +704,7 @@ priv fn plain_key(mut v: Face, key: u32, scalar: u32, held: u32) needs { Mpc, In
 }
 
 /// A key while a menu or a dialog is open.
-priv fn layer_key(mut v: Face, key: u32, low: u32, scalar: u32, held: u32) needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn layer_key(mut v: Face, key: u32, low: u32, scalar: u32, held: u32) needs { Mpc, Intl, Sys, std.mem.Arena } {
     let i = v.layers.len() - 1
     let name = v.layers[i].name.clone()
     let mods = held & (HELD_CTRL | HELD_ALT)
@@ -839,7 +839,7 @@ pub fn Face.step_focus(mut v: Face, back: bool) {
     }
 }
 
-priv fn press_focus(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+priv fn press_focus(mut v: Face) needs { Mpc, Intl, Sys, std.mem.Arena } {
     let at = v.focus.find("|") ?? 0
     let name = v.focus[0..at].clone()
     let arg = v.focus[at + 1..].clone()
@@ -849,7 +849,7 @@ priv fn press_focus(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
 // ---- pointer -------------------------------------------------------------------------------
 
 /// The pointer moved. `true` if that changes the picture.
-pub fn Face.moved(mut v: Face, mut p: Painter, x: f64, y: f64) -> bool needs { Draw, Sys, std.mem.Arena } {
+pub fn Face.moved(mut v: Face, mut p: Painter, x: f64, y: f64) -> bool needs { Sys, std.mem.Arena } {
     let was = v.under()
     v.x = x
     v.y = y
@@ -870,7 +870,7 @@ pub fn Face.wants_bar(v: Face) -> bool {
 }
 
 /// Put the text cursor where the pointer is; `fresh` drops the selection.
-priv fn aim(mut v: Face, mut p: Painter, fresh: bool) needs { Draw, Sys, std.mem.Arena } {
+priv fn aim(mut v: Face, mut p: Painter, fresh: bool) needs { Sys, std.mem.Arena } {
     for i in 0..v.spots.len() {
         let k = v.spots.len() - 1 - i
         if v.spots[k].act != "text" || v.spots[k].arg != v.drag { continue }
@@ -924,7 +924,7 @@ priv fn select_more(mut v: Face, all: bool) {
 }
 
 /// A pointer button went down or up. A place acts when it is let go where it was pressed.
-pub fn Face.button(mut v: Face, mut p: Painter, code: u32, down: bool) needs { Draw, Sys, Mpc, Intl, Glib, std.mem.Arena } {
+pub fn Face.button(mut v: Face, mut p: Painter, code: u32, down: bool) needs { Sys, Mpc, Intl, std.mem.Arena } {
     v.tip = ""
     v.busy = true
     let at = v.under()

@@ -3,34 +3,22 @@ namespace calculator
 // A window on a Wayland desktop: its surface, its two picture buffers, the pointer and the
 // keyboard. What happens is handed over as a list of `Input`s; the program answers by painting.
 
-pub extern service Keys {
-    fn context(flags: i32) -> u64 = "xkb_context_new";
-    fn keymap(context: u64, text: u64, format: i32, flags: i32) -> u64 = "xkb_keymap_new_from_string";
-    fn keymap_drop(k: u64) = "xkb_keymap_unref";
-    fn state(k: u64) -> u64 = "xkb_state_new";
-    fn state_drop(s: u64) = "xkb_state_unref";
-    fn update(s: u64, held: u32, latched: u32, locked: u32, a: u32, b: u32, group: u32) -> i32 = "xkb_state_update_mask";
-    fn symbol(s: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym";
-    fn scalar(symbol: u32) -> u32 = "xkb_keysym_to_utf32";
-    fn repeats(k: u64, key: u32) -> i32 = "xkb_keymap_key_repeats";
-    fn active(s: u64, name: std.ffi.CStr, kind: i32) -> i32 = "xkb_state_mod_name_is_active";
-    fn table(context: u64, locale: std.ffi.CStr, flags: i32) -> u64 = "xkb_compose_table_new_from_locale";
-    fn compose(table: u64, flags: i32) -> u64 = "xkb_compose_state_new";
-    fn feed(c: u64, symbol: u32) -> i32 = "xkb_compose_state_feed";
-    fn status(c: u64) -> i32 = "xkb_compose_state_get_status";
-    fn composed(c: u64) -> u32 = "xkb_compose_state_get_one_sym";
-    fn reset(c: u64) = "xkb_compose_state_reset";
-}
-
+// As in the masks of the modifiers.
 pub const HELD_SHIFT: u32 = 1
 pub const HELD_CTRL: u32 = 4
 pub const HELD_ALT: u32 = 8
 
+/// A key that went down, and the state of the modifiers and of the layout: only the painter's
+/// program can tell what it means.
+@derive(Copy)
+pub struct Press { pub key: u32, pub held: u32, pub latched: u32, pub locked: u32, pub group: u32 }
+
 @derive(Copy)
 pub enum Input {
-    /// A key went down (or repeats): its symbol, the character it writes (0 for none), and what is held.
-    Key { symbol: u32, scalar: u32, held: u32 },
-    KeyUp { symbol: u32 },
+    /// A key went down, or repeats.
+    Key { press: Press },
+    /// Shift is no longer held.
+    ShiftUp,
     Move { x: f64, y: f64 },
     Leave,
     /// A pointer button: 0x110 left, 0x111 right, 0x112 middle.
@@ -41,14 +29,18 @@ pub enum Input {
     Close,
 }
 
-/// A half of the shared memory: a picture the compositor may be reading.
+/// A picture, in memory shared with the compositor and with whoever draws it.
 @derive(Copy)
 pub struct Slot {
     buffer: u32
+    /// The compositor may be reading it.
     busy: bool
-    pub at: u64
+    pub fd: i32
     /// Nothing is painted yet of what lies around the window, or not as it now should be.
     pub bare: bool
+    /// Which of the window's looks it shows, and whether with the text cursor.
+    pub look: u64
+    pub caret: bool
 }
 
 /// The room around a window for its shadow and for the edges that resize it.
@@ -107,13 +99,13 @@ pub struct Screen {
     /// The size of the pictures, and what the compositor was told of the window's shape.
     shown: Option<(i32, i32)> = .None
     shaped: Option<(i32, i32, i32, f64)> = .None
-    memory: u64 = 0
-    size: u64 = 0
-    context: u64 = 0
-    keymap: u64 = 0
-    keys: u64 = 0
-    dead: u64 = 0
-    held: u32 = 0
+    /// The bytes of a picture.
+    pub size: u64 = 0
+    /// Descriptors of pictures and keymaps that are no more, for others to forget as well.
+    pub gone: Vec<i32> = []
+    pub keymap: i32 = -1
+    pub keymap_size: u64 = 0
+    keys: Press = Press { key: 0, held: 0, latched: 0, locked: 0, group: 0 }
     /// The key held down, to repeat after `delay` ms and then every `every` ms.
     again: u32 = 0
     due: i64 = 0
@@ -130,7 +122,7 @@ pub fn Screen.open(path: str, title: str, app: str, width: i32, height: i32, tok
     d.sync = d.wire.id()
     d.wire.send(1, 0, [d.sync.to_i32()])
     while d.sync != 0 {
-        if !d.wire.flush() || !wait_for([d.wire.fd], 5000)[0] || !d.wire.receive() { return .None }
+        if !d.wire.flush() || !wait_for([d.wire.fd], 5000, false)[0] || !d.wire.receive() { return .None }
         while d.wire.next() is .Some(e) {
             if e.from == d.registry && e.code == 0 {
                 let name = e.u()
@@ -201,7 +193,7 @@ priv fn bind(mut d: Screen, name: u32, kind: str, version: u32) -> u32 {
 }
 
 /// Take in what the desktop has to say, once its socket is readable. `false` when it is gone.
-pub fn Screen.read(mut d: Screen) -> bool needs { Sys, Keys, std.mem.Arena } {
+pub fn Screen.read(mut d: Screen) -> bool needs { Sys, std.mem.Arena } {
     if !d.wire.receive() { return false }
     while d.wire.next() is .Some(e) { if !handle(mut d, move e) { return false } }
     true
@@ -210,11 +202,17 @@ pub fn Screen.read(mut d: Screen) -> bool needs { Sys, Keys, std.mem.Arena } {
 /// When the key held down repeats next, 0 for never.
 pub fn Screen.next_repeat(d: Screen) -> i64 { if d.again != 0 { d.due } else { 0 } }
 
-pub fn Screen.repeat_key(mut d: Screen) needs { Sys, Keys } {
+pub fn Screen.repeat_key(mut d: Screen) needs { Sys } {
     if d.again == 0 || clock_ms() < d.due { return }
     d.due = clock_ms() + d.every.to_i64()
-    key_press(mut d, d.again)
+    d.inputs.push(.Key { press: Press { key: d.again, ..d.keys } })
 }
+
+/// What a key means, once known: those that do not repeat are let go.
+pub fn Screen.repeats(mut d: Screen, key: u32, so: bool) { if !so && d.again == key { d.again = 0 } }
+
+/// The modifiers in effect: the first ones have the same places in every keymap.
+pub fn Press.mods(p: Press) -> u32 { (p.held | p.latched | p.locked) & (HELD_SHIFT | HELD_CTRL | HELD_ALT) }
 
 /// Milliseconds that only grow.
 pub fn clock_ms() -> i64 needs { Sys } {
@@ -224,7 +222,7 @@ pub fn clock_ms() -> i64 needs { Sys } {
     t[0] * 1000 + t[1] / 1_000_000
 }
 
-priv fn handle(mut d: Screen, move e: Event) -> bool needs { Sys, Keys, std.mem.Arena } {
+priv fn handle(mut d: Screen, move e: Event) -> bool needs { Sys, std.mem.Arena } {
     if e.from == 1 {
         // An error is the last thing the compositor says.
         if e.code == 0 { return false }
@@ -440,15 +438,15 @@ priv fn point(mut d: Screen, move e: Event) {
     }
 }
 
-priv fn key_event(mut d: Screen, move e: Event) needs { Sys, Keys, std.mem.Arena } {
+priv fn key_event(mut d: Screen, move e: Event) needs { Sys, std.mem.Arena } {
     match e.code {
         0 => {
             let _ = e.u()
             let size = e.u().to_u64()
             if d.wire.in_fds.is_empty() { return }
-            let fd = d.wire.in_fds.remove(0) ?? -1
-            load_keymap(mut d, fd, size)
-            let _ = Sys.close(fd)
+            if d.keymap >= 0 { d.gone.push(d.keymap) }
+            d.keymap = d.wire.in_fds.remove(0) ?? -1
+            d.keymap_size = size
         }
         2 => d.again = 0
         3 => {
@@ -456,26 +454,18 @@ priv fn key_event(mut d: Screen, move e: Event) needs { Sys, Keys, std.mem.Arena
             let _ = e.u()
             let key = e.u() + 8
             if e.u() == 1 {
-                key_press(mut d, key)
-                if d.keymap != 0 && d.every > 0 && Keys.repeats(d.keymap, key) != 0 {
+                d.inputs.push(.Key { press: Press { key, ..d.keys } })
+                if d.every > 0 {
                     d.again = key
                     d.due = clock_ms() + d.delay.to_i64()
                 }
-            } else {
-                if d.again == key { d.again = 0 }
-                if d.keys != 0 { d.inputs.push(.KeyUp { symbol: Keys.symbol(d.keys, key) }) }
-            }
+            } else if d.again == key { d.again = 0 }
         }
         4 => {
             let _ = e.u()
-            let (held, latched, locked, group) = (e.u(), e.u(), e.u(), e.u())
-            if d.keys == 0 { return }
-            let _ = Keys.update(d.keys, held, latched, locked, 0, 0, group)
-            d.held = 0
-            // 8 asks for the modifiers in effect.
-            if Keys.active(d.keys, c"Shift", 8) > 0 { d.held |= HELD_SHIFT }
-            if Keys.active(d.keys, c"Control", 8) > 0 { d.held |= HELD_CTRL }
-            if Keys.active(d.keys, c"Mod1", 8) > 0 { d.held |= HELD_ALT }
+            let before = d.keys.mods()
+            d.keys = Press { key: 0, held: e.u(), latched: e.u(), locked: e.u(), group: e.u() }
+            if before & HELD_SHIFT != 0 && d.keys.mods() & HELD_SHIFT == 0 { d.inputs.push(.ShiftUp) }
         }
         5 => {
             let rate = e.i()
@@ -486,48 +476,6 @@ priv fn key_event(mut d: Screen, move e: Event) needs { Sys, Keys, std.mem.Arena
     }
 }
 
-priv fn load_keymap(mut d: Screen, fd: i32, size: u64) needs { Sys, Keys, std.mem.Arena } {
-    if d.context == 0 {
-        d.context = Keys.context(0)
-        let locale = Sys.setlocale(0, c"")
-        let table = Keys.table(d.context, locale, 0)
-        if table != 0 { d.dead = Keys.compose(table, 0) }
-    }
-    // PROT_READ, MAP_PRIVATE.
-    let text = Sys.mmap(0, size, 1, 2, fd, 0)
-    if text == 0xFFFF_FFFF_FFFF_FFFF { return }
-    let map = Keys.keymap(d.context, text, 1, 0)
-    let _ = Sys.munmap(text, size)
-    if map == 0 { return }
-    if d.keys != 0 { Keys.state_drop(d.keys) }
-    if d.keymap != 0 { Keys.keymap_drop(d.keymap) }
-    d.keymap = map
-    d.keys = Keys.state(map)
-}
-
-/// Turn a key into its symbol, through dead keys and the compose key.
-priv fn key_press(mut d: Screen, key: u32) needs { Keys } {
-    if d.keys == 0 { return }
-    let symbol = Keys.symbol(d.keys, key)
-    if d.dead != 0 && Keys.feed(d.dead, symbol) == 1 {
-        match Keys.status(d.dead) {
-            // In the middle of a sequence, or one that means nothing.
-            1 => return
-            3 => {
-                Keys.reset(d.dead)
-                return
-            }
-            2 => {
-                symbol = Keys.composed(d.dead)
-                Keys.reset(d.dead)
-            }
-            _ => {}
-        }
-    }
-    let scalar = Keys.scalar(symbol)
-    d.inputs.push(.Key { symbol, scalar: if scalar < 32 || scalar == 127 { 0 } else { scalar }, held: d.held })
-}
-
 // ---- pictures ------------------------------------------------------------------------------
 
 /// The slot to paint the next picture in, `picture()` pixels of 32 bits. `.None` while the
@@ -535,29 +483,40 @@ priv fn key_press(mut d: Screen, key: u32) needs { Keys } {
 pub fn Screen.canvas(mut d: Screen) -> Option<u64> needs { Sys } {
     if !d.ready || d.frame != 0 { return .None }
     let (w, h) = d.picture()
-    let one = w.to_u64() * h.to_u64() * 4
     if d.shown != .Some((w, h)) {
-        for s in d.slots { d.wire.send(s.buffer, 0, []) }
-        if d.memory != 0 { let _ = Sys.munmap(d.memory, d.size * 2) }
-        d.slots = []
-        d.size = one
         d.shown = .Some((w, h))
-        let fd = Sys.memfd(c"calculator", 1)
-        let _ = Sys.ftruncate(fd, (one * 2).to_i64())
-        // Readable and writable, shared. The second half costs nothing until it is needed.
-        d.memory = Sys.mmap(0, one * 2, 3, 1, fd, 0)
-        let pool = d.wire.id()
-        d.wire.attach(fd)
-        d.wire.send(d.shm, 0, [pool.to_i32(), (one * 2).to_i32()])
-        for i in 0..2 {
-            let buffer = d.wire.id()
-            d.wire.send(pool, 0, [buffer.to_i32(), (one * i).to_i32(), w, h, w * 4, 0])
-            d.slots.push(Slot { buffer, busy: false, at: d.memory + one * i, bare: true })
-        }
-        d.wire.send(pool, 1, [])
+        d.size = w.to_u64() * h.to_u64() * 4
+        while !d.slots.is_empty() { d.drop_slot(0) }
     }
     for i in 0..d.slots.len() { if !d.slots[i].busy { return .Some(i) } }
-    .None
+    if d.slots.len() == 2 { return .None }
+    // MFD_CLOEXEC.
+    let fd = Sys.memfd(c"calculator", 1)
+    if fd < 0 || Sys.ftruncate(fd, d.size.to_i64()) != 0 { return .None }
+    let pool = d.wire.id()
+    d.wire.attach(twin(fd))
+    d.wire.send(d.shm, 0, [pool.to_i32(), d.size.to_i32()])
+    let buffer = d.wire.id()
+    d.wire.send(pool, 0, [buffer.to_i32(), 0, w, h, w * 4, 0])
+    d.wire.send(pool, 1, [])
+    d.slots.push(Slot { buffer, busy: false, fd, bare: true, look: 0, caret: false })
+    .Some(d.slots.len() - 1)
+}
+
+priv fn Screen.drop_slot(mut d: Screen, i: u64) {
+    d.wire.send(d.slots[i].buffer, 0, [])
+    d.gone.push(d.slots[i].fd)
+    let _ = d.slots.remove(i) catch { _ => return }
+}
+
+/// Keep no more than the compositor needs: a picture is as large as all the rest together.
+pub fn Screen.lean(mut d: Screen) needs { Sys } {
+    let i = d.slots.len()
+    while i > 0 {
+        i -= 1
+        if !d.slots[i].busy { d.drop_slot(i) }
+    }
+    d.wire.lean()
 }
 
 /// The size of a picture, in its own pixels.
@@ -592,6 +551,13 @@ priv fn shape_window(mut d: Screen) {
     }
 }
 
+/// A picture at hand of the look `look` with or without the text cursor.
+pub fn Screen.ready_made(d: Screen, look: u64, caret: bool) -> Option<u64> {
+    if !d.ready || d.frame != 0 || d.shown != .Some(d.picture()) { return .None }
+    for i in 0..d.slots.len() { if !d.slots[i].busy && !d.slots[i].bare && d.slots[i].look == look && d.slots[i].caret == caret { return .Some(i) } }
+    .None
+}
+
 /// Show what was painted in a slot.
 pub fn Screen.present(mut d: Screen, i: u64) {
     let now = (d.width, d.height, d.margin(), d.scale)
@@ -616,14 +582,12 @@ pub fn Screen.widen(mut d: Screen, width: i32) {
     d.inputs.push(.Redraw)
 }
 
-pub fn Screen.close(mut d: Screen) needs { Sys, Keys } {
+pub fn Screen.close(mut d: Screen) needs { Sys } {
     let _ = d.wire.flush()
-    if d.memory != 0 { let _ = Sys.munmap(d.memory, d.size * 2) }
+    for s in d.slots { let _ = Sys.close(s.fd) }
+    if d.keymap >= 0 { let _ = Sys.close(d.keymap) }
     if d.pipe >= 0 { let _ = Sys.close(d.pipe) }
-    if d.keys != 0 { Keys.state_drop(d.keys) }
-    if d.keymap != 0 { Keys.keymap_drop(d.keymap) }
-    let _ = Sys.close(d.wire.fd)
-    Sys.free(d.wire.mem)
+    d.wire.close()
 }
 
 /// The desktop's own menu for the window.
