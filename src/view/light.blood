@@ -1,0 +1,97 @@
+namespace calc
+
+/// The calculator without GTK.
+pub fn light() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let dir = std.os.env("XDG_RUNTIME_DIR") ?? ""
+    let name = std.os.env("WAYLAND_DISPLAY") ?? "wayland-0"
+    let path = if name.starts_with("/") { name } else { "$dir/$name" }
+    provide { Sys, Draw, Keys, Gtk, Mpc, Intl, std.mem.Arena } {
+        let mode: Mode = if args.len() > 0 { mode_named(args[0]) ?? .Basic } else { .Basic }
+        run_light(path, mode)
+    }
+}
+
+priv fn font_names(style: str) -> Vec<str> needs { Gtk, std.mem.Arena } {
+    let v: Vec<str> = []
+    for line in read_cache("fonts-$style").lines() { if line != "" { v.push(line.clone()) } }
+    v
+}
+
+priv fn run_light(path: str, mode: Mode) -> u8 needs { Sys, Draw, Keys, Gtk, Mpc, Intl, std.mem.Arena } {
+    let _ = Sys.setlocale(6, c"")
+    let wide = mode != Mode.Basic && mode != Mode.Conversion
+    let .Some(s) = Screen.open(path, intl("Calculator"), APP_ID, if wide { 700 } else { 360 }, 606) else { return 1 }
+    let p = Painter.new(font_names("regular"), font_names("bold"), font_names("italic"))
+    p.recall(read_cache("characters"))
+    let set = read_settings()
+    let pad = Pad.new(Engine.new())
+    pad.f = locale_format()
+    pad.adopt(set)
+    let v = Face { pad: move pad, set, mode: .Basic }
+    v.show_mode(mode)
+    let stale = true
+    while v.open {
+        if stale {
+            if s.canvas() is .Some(at) {
+                p.target(at, s.width, s.height)
+                v.draw(mut p, s.width.to_f64(), s.height.to_f64(), s.active)
+                s.present(at)
+                stale = false
+                if p.learned {
+                    p.learned = false
+                    write_cache("characters", p.notes())
+                }
+            }
+        }
+        if !s.wait(0) { return 1 }
+        let inputs = s.inputs
+        s.inputs = []
+        for i in inputs {
+            stale = true
+            match i {
+                .Key { symbol, scalar, held } => v.key(symbol, scalar, held)
+                .KeyUp { symbol } => if symbol == 0xFFE1 || symbol == 0xFFE2 { v.inverse = false }
+                .Move { x, y } => {
+                    v.x = x
+                    v.y = y
+                }
+                .Leave => v.x = -1.0
+                .Button { code, down } => if code == 0x110 { v.click(mut s, down) }
+                .Wheel { dx, dy } => v.back -= dy
+                .Close => v.open = false
+                _ => {}
+            }
+        }
+    }
+    0
+}
+
+priv fn Face.under(v: Face) -> Option<u64> {
+    for i in 0..v.spots.len() {
+        let s = v.spots[i]
+        if v.x >= s.x && v.x < s.x + s.w && v.y >= s.y && v.y < s.y + s.h { return .Some(i) }
+    }
+    .None
+}
+
+/// A button acts when the pointer is let go over the place it was pressed on.
+priv fn Face.click(mut v: Face, mut s: Screen, down: bool) needs { Mpc, Intl } {
+    let at = v.under()
+    if down {
+        v.pressed = at
+        if at is .None && v.y < 46.0 { s.move_window() }
+        return
+    }
+    let was = v.pressed
+    v.pressed = .None
+    if at is .None || at != was { return }
+    let i = at ?? 0
+    let name = v.spots[i].act.clone()
+    let arg = v.spots[i].arg.clone()
+    match name {
+        "window-minimize" => s.minimize()
+        "window-maximize" => s.toggle_maximized()
+        _ => v.act(name, arg)
+    }
+}

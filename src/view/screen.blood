@@ -1,0 +1,393 @@
+namespace calc
+
+// A window on a Wayland desktop: its surface, its two picture buffers, the pointer and the
+// keyboard. What happens is handed over as a list of `Input`s; the program answers by painting.
+
+pub extern service Keys {
+    fn context(flags: i32) -> u64 = "xkb_context_new";
+    fn keymap(context: u64, text: u64, format: i32, flags: i32) -> u64 = "xkb_keymap_new_from_string";
+    fn keymap_drop(k: u64) = "xkb_keymap_unref";
+    fn state(k: u64) -> u64 = "xkb_state_new";
+    fn state_drop(s: u64) = "xkb_state_unref";
+    fn update(s: u64, held: u32, latched: u32, locked: u32, a: u32, b: u32, group: u32) -> i32 = "xkb_state_update_mask";
+    fn symbol(s: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym";
+    fn scalar(symbol: u32) -> u32 = "xkb_keysym_to_utf32";
+    fn repeats(k: u64, key: u32) -> i32 = "xkb_keymap_key_repeats";
+    fn active(s: u64, name: std.ffi.CStr, kind: i32) -> i32 = "xkb_state_mod_name_is_active";
+    fn table(context: u64, locale: std.ffi.CStr, flags: i32) -> u64 = "xkb_compose_table_new_from_locale";
+    fn compose(table: u64, flags: i32) -> u64 = "xkb_compose_state_new";
+    fn feed(c: u64, symbol: u32) -> i32 = "xkb_compose_state_feed";
+    fn status(c: u64) -> i32 = "xkb_compose_state_get_status";
+    fn composed(c: u64) -> u32 = "xkb_compose_state_get_one_sym";
+    fn reset(c: u64) = "xkb_compose_state_reset";
+}
+
+pub const HELD_SHIFT: u32 = 1
+pub const HELD_CTRL: u32 = 4
+pub const HELD_ALT: u32 = 8
+
+@derive(Copy)
+pub enum Input {
+    /// A key went down (or repeats): its symbol, the character it writes (0 for none), and what is held.
+    Key { symbol: u32, scalar: u32, held: u32 },
+    KeyUp { symbol: u32 },
+    Move { x: f64, y: f64 },
+    Leave,
+    /// A pointer button: 0x110 left, 0x111 right, 0x112 middle.
+    Button { code: u32, down: bool },
+    Wheel { dx: f64, dy: f64 },
+    /// The picture is out of date: the size changed, or the window became (in)active.
+    Redraw,
+    Close,
+}
+
+/// A half of the shared memory: a picture the compositor may be reading.
+@derive(Copy)
+struct Slot { buffer: u32, busy: bool, at: u64 }
+
+pub struct Screen {
+    pub wire: Wire
+    pub inputs: Vec<Input> = []
+    pub width: i32
+    pub height: i32
+    pub active: bool = false
+    pub maximized: bool = false
+    /// The serial of the last press, which moving the window or opening a menu needs.
+    pub serial: u32 = 0
+    compositor: u32 = 0
+    shm: u32 = 0
+    shell: u32 = 0
+    seat: u32 = 0
+    cursors: u32 = 0
+    registry: u32 = 0
+    sync: u32 = 0
+    surface: u32 = 0
+    xdg: u32 = 0
+    top: u32 = 0
+    pointer: u32 = 0
+    keyboard: u32 = 0
+    shape: u32 = 0
+    enter: u32 = 0
+    frame: u32 = 0
+    ready: bool = false
+    slots: Vec<Slot> = []
+    memory: u64 = 0
+    size: u64 = 0
+    context: u64 = 0
+    keymap: u64 = 0
+    keys: u64 = 0
+    dead: u64 = 0
+    held: u32 = 0
+    /// The key held down, to repeat after `delay` ms and then every `every` ms.
+    again: u32 = 0
+    due: i64 = 0
+    delay: i32 = 600
+    every: i32 = 40
+}
+
+/// Connect and ask for a window. `.None` without a Wayland compositor.
+pub fn Screen.open(path: str, title: str, app: str, width: i32, height: i32) -> Option<Screen> needs { Sys } {
+    let .Some(wire) = Wire.open(path) else { return .None }
+    let d = Screen { wire: move wire, width, height }
+    d.registry = d.wire.id()
+    d.wire.send(1, 1, [d.registry.to_i32()])
+    d.sync = d.wire.id()
+    d.wire.send(1, 0, [d.sync.to_i32()])
+    while d.sync != 0 {
+        if !d.wire.flush() || d.wire.wait(-1, 5000) == 0 || !d.wire.receive() { return .None }
+        while d.wire.next() is .Some(e) {
+            if e.from == d.registry && e.code == 0 {
+                let name = e.u()
+                let kind = e.text()
+                let version = e.u()
+                match kind {
+                    "wl_compositor" => d.compositor = bind(mut d, name, kind, std.num.min(version, 4))
+                    "wl_shm" => d.shm = bind(mut d, name, kind, 1)
+                    "xdg_wm_base" => d.shell = bind(mut d, name, kind, std.num.min(version, 2))
+                    "wl_seat" => if d.seat == 0 { d.seat = bind(mut d, name, kind, std.num.min(version, 5)) }
+                    "wp_cursor_shape_manager_v1" => d.cursors = bind(mut d, name, kind, 1)
+                    _ => {}
+                }
+            } else if e.from == d.sync {
+                d.sync = 0
+            }
+        }
+    }
+    if d.compositor == 0 || d.shm == 0 || d.shell == 0 { return .None }
+    d.surface = d.wire.id()
+    d.wire.send(d.compositor, 0, [d.surface.to_i32()])
+    d.xdg = d.wire.id()
+    d.wire.send(d.shell, 2, [d.xdg.to_i32(), d.surface.to_i32()])
+    d.top = d.wire.id()
+    d.wire.send(d.xdg, 1, [d.top.to_i32()])
+    let t: Vec<u8> = []
+    put_text(mut t, title)
+    d.wire.send_bytes(d.top, 2, t)
+    let a: Vec<u8> = []
+    put_text(mut a, app)
+    d.wire.send_bytes(d.top, 3, a)
+    d.wire.send(d.top, 8, [360, 460])
+    d.wire.send(d.surface, 6, [])
+    .Some(d)
+}
+
+priv fn bind(mut d: Screen, name: u32, kind: str, version: u32) -> u32 {
+    let id = d.wire.id()
+    let args: Vec<u8> = []
+    args.push_u32_le(name)
+    put_text(mut args, kind)
+    args.push_u32_le(version)
+    args.push_u32_le(id)
+    d.wire.send_bytes(d.registry, 0, args)
+    id
+}
+
+/// Wait for something to happen, at most until the monotonic time `until` in ms (0: for ever).
+/// `false` when the desktop is gone.
+pub fn Screen.wait(mut d: Screen, until: i64) -> bool needs { Sys, Keys, std.mem.Arena } {
+    if !d.wire.flush() { return false }
+    if d.inputs.len() > 0 { return true }
+    let end = if d.again != 0 && (until == 0 || d.due < until) { d.due } else { until }
+    let ms: i64 = if end == 0 { -1 } else { std.num.max(end - clock_ms(), 0) }
+    if d.wire.wait(-1, ms.to_i32()) & 1 != 0 {
+        if !d.wire.receive() { return false }
+        while d.wire.next() is .Some(e) { if !handle(mut d, move e) { return false } }
+    }
+    if d.again != 0 && clock_ms() >= d.due {
+        d.due = clock_ms() + d.every.to_i64()
+        key_press(mut d, d.again)
+    }
+    d.wire.flush()
+}
+
+/// Milliseconds that only grow.
+pub fn clock_ms() -> i64 needs { Sys } {
+    let t: [i64; 2] = [0, 0]
+    // CLOCK_MONOTONIC.
+    let _ = Sys.clock(1, mut t)
+    t[0] * 1000 + t[1] / 1_000_000
+}
+
+priv fn handle(mut d: Screen, move e: Event) -> bool needs { Sys, Keys, std.mem.Arena } {
+    if e.from == 1 {
+        // An error is the last thing the compositor says.
+        if e.code == 0 { return false }
+        d.wire.forget(e.u())
+        return true
+    }
+    if e.from == d.shell { d.wire.send(d.shell, 3, [e.i()]) }
+    if e.from == d.seat && e.code == 0 { devices(mut d, e.u()) }
+    if e.from == d.xdg {
+        d.wire.send(d.xdg, 4, [e.i()])
+        d.ready = true
+        d.inputs.push(.Redraw)
+    }
+    if e.from == d.top {
+        if e.code == 1 { d.inputs.push(.Close) }
+        if e.code == 0 { resized(mut d, e.i(), e.i(), e.bytes()) }
+    }
+    if e.from == d.frame && d.frame != 0 { d.frame = 0 }
+    for i in 0..d.slots.len() { if d.slots[i].buffer == e.from { d.slots[i].busy = false } }
+    if e.from == d.pointer && d.pointer != 0 { point(mut d, move e) } else if e.from == d.keyboard && d.keyboard != 0 { key_event(mut d, move e) }
+    true
+}
+
+priv fn resized(mut d: Screen, width: i32, height: i32, states: Vec<u8>) {
+    if width > 0 && height > 0 {
+        d.width = width
+        d.height = height
+    }
+    d.active = false
+    d.maximized = false
+    let at: u64 = 0
+    while at + 4 <= states.len() {
+        let s = std.bytes.load_u32_le(states, at)
+        if s == 1 { d.maximized = true }
+        if s == 4 { d.active = true }
+        at += 4
+    }
+}
+
+priv fn devices(mut d: Screen, which: u32) {
+    if which & 1 != 0 && d.pointer == 0 {
+        d.pointer = d.wire.id()
+        d.wire.send(d.seat, 0, [d.pointer.to_i32()])
+        if d.cursors != 0 {
+            d.shape = d.wire.id()
+            d.wire.send(d.cursors, 1, [d.shape.to_i32(), d.pointer.to_i32()])
+        }
+    }
+    if which & 2 != 0 && d.keyboard == 0 {
+        d.keyboard = d.wire.id()
+        d.wire.send(d.seat, 1, [d.keyboard.to_i32()])
+    }
+}
+
+/// Show a cursor: 1 the arrow, 9 the text bar.
+pub fn Screen.cursor(mut d: Screen, shape: i32) { if d.shape != 0 { d.wire.send(d.shape, 1, [d.enter.to_i32(), shape]) } }
+
+priv fn point(mut d: Screen, move e: Event) {
+    match e.code {
+        0 => {
+            d.enter = e.u()
+            let _ = e.u()
+            d.inputs.push(.Move { x: e.fixed(), y: e.fixed() })
+            d.cursor(1)
+        }
+        1 => d.inputs.push(.Leave)
+        2 => {
+            let _ = e.u()
+            d.inputs.push(.Move { x: e.fixed(), y: e.fixed() })
+        }
+        3 => {
+            let serial = e.u()
+            let _ = e.u()
+            let code = e.u()
+            let down = e.u() == 1
+            if down { d.serial = serial }
+            d.inputs.push(.Button { code, down })
+        }
+        4 => {
+            let _ = e.u()
+            let across = e.u() == 1
+            let by = e.fixed()
+            d.inputs.push(if across { .Wheel { dx: by, dy: 0.0 } } else { .Wheel { dx: 0.0, dy: by } })
+        }
+        _ => {}
+    }
+}
+
+priv fn key_event(mut d: Screen, move e: Event) needs { Sys, Keys, std.mem.Arena } {
+    match e.code {
+        0 => {
+            let _ = e.u()
+            let size = e.u().to_u64()
+            if d.wire.in_fds.is_empty() { return }
+            let fd = d.wire.in_fds.remove(0) ?? -1
+            load_keymap(mut d, fd, size)
+            let _ = Sys.close(fd)
+        }
+        2 => d.again = 0
+        3 => {
+            d.serial = e.u()
+            let _ = e.u()
+            let key = e.u() + 8
+            if e.u() == 1 {
+                key_press(mut d, key)
+                if d.keymap != 0 && d.every > 0 && Keys.repeats(d.keymap, key) != 0 {
+                    d.again = key
+                    d.due = clock_ms() + d.delay.to_i64()
+                }
+            } else {
+                if d.again == key { d.again = 0 }
+                if d.keys != 0 { d.inputs.push(.KeyUp { symbol: Keys.symbol(d.keys, key) }) }
+            }
+        }
+        4 => {
+            let _ = e.u()
+            let (held, latched, locked, group) = (e.u(), e.u(), e.u(), e.u())
+            if d.keys == 0 { return }
+            let _ = Keys.update(d.keys, held, latched, locked, 0, 0, group)
+            d.held = 0
+            // 8 asks for the modifiers in effect.
+            if Keys.active(d.keys, c"Shift", 8) > 0 { d.held |= HELD_SHIFT }
+            if Keys.active(d.keys, c"Control", 8) > 0 { d.held |= HELD_CTRL }
+            if Keys.active(d.keys, c"Mod1", 8) > 0 { d.held |= HELD_ALT }
+        }
+        5 => {
+            let rate = e.i()
+            d.delay = e.i()
+            d.every = if rate > 0 { 1000 / rate } else { 0 }
+        }
+        _ => {}
+    }
+}
+
+priv fn load_keymap(mut d: Screen, fd: i32, size: u64) needs { Sys, Keys, std.mem.Arena } {
+    if d.context == 0 {
+        d.context = Keys.context(0)
+        let locale = Sys.setlocale(0, c"")
+        let table = Keys.table(d.context, locale, 0)
+        if table != 0 { d.dead = Keys.compose(table, 0) }
+    }
+    // PROT_READ, MAP_PRIVATE.
+    let text = Sys.mmap(0, size, 1, 2, fd, 0)
+    if text == 0xFFFF_FFFF_FFFF_FFFF { return }
+    let map = Keys.keymap(d.context, text, 1, 0)
+    let _ = Sys.munmap(text, size)
+    if map == 0 { return }
+    if d.keys != 0 { Keys.state_drop(d.keys) }
+    if d.keymap != 0 { Keys.keymap_drop(d.keymap) }
+    d.keymap = map
+    d.keys = Keys.state(map)
+}
+
+/// Turn a key into its symbol, through dead keys and the compose key.
+priv fn key_press(mut d: Screen, key: u32) needs { Keys } {
+    if d.keys == 0 { return }
+    let symbol = Keys.symbol(d.keys, key)
+    if d.dead != 0 && Keys.feed(d.dead, symbol) == 1 {
+        match Keys.status(d.dead) {
+            // In the middle of a sequence, or one that means nothing.
+            1 => return
+            3 => {
+                Keys.reset(d.dead)
+                return
+            }
+            2 => {
+                symbol = Keys.composed(d.dead)
+                Keys.reset(d.dead)
+            }
+            _ => {}
+        }
+    }
+    let scalar = Keys.scalar(symbol)
+    d.inputs.push(.Key { symbol, scalar: if scalar < 32 || scalar == 127 { 0 } else { scalar }, held: d.held })
+}
+
+// ---- pictures ------------------------------------------------------------------------------
+
+/// Where to paint the next picture, `width` × `height` pixels of 32 bits. `.None` while the
+/// compositor holds both buffers, or before the window has a size.
+pub fn Screen.canvas(mut d: Screen) -> Option<u64> needs { Sys } {
+    if !d.ready || d.frame != 0 { return .None }
+    let one = d.width.to_u64() * d.height.to_u64() * 4
+    if one != d.size {
+        for s in d.slots { d.wire.send(s.buffer, 0, []) }
+        if d.memory != 0 { let _ = Sys.munmap(d.memory, d.size * 2) }
+        d.slots = []
+        d.size = one
+        let fd = Sys.memfd(c"calc", 1)
+        let _ = Sys.ftruncate(fd, (one * 2).to_i64())
+        // Readable and writable, shared. The second half costs nothing until it is needed.
+        d.memory = Sys.mmap(0, one * 2, 3, 1, fd, 0)
+        let pool = d.wire.id()
+        d.wire.attach(fd)
+        d.wire.send(d.shm, 0, [pool.to_i32(), (one * 2).to_i32()])
+        for i in 0..2 {
+            let buffer = d.wire.id()
+            d.wire.send(pool, 0, [buffer.to_i32(), (one * i).to_i32(), d.width, d.height, d.width * 4, 0])
+            d.slots.push(Slot { buffer, busy: false, at: d.memory + one * i })
+        }
+        d.wire.send(pool, 1, [])
+    }
+    for s in d.slots { if !s.busy { return .Some(s.at) } }
+    .None
+}
+
+/// Show what was painted at `at`.
+pub fn Screen.present(mut d: Screen, at: u64) {
+    for i in 0..d.slots.len() {
+        if d.slots[i].at != at { continue }
+        d.slots[i].busy = true
+        d.wire.send(d.surface, 1, [d.slots[i].buffer.to_i32(), 0, 0])
+        d.wire.send(d.surface, 2, [0, 0, d.width, d.height])
+        d.frame = d.wire.id()
+        d.wire.send(d.surface, 3, [d.frame.to_i32()])
+        d.wire.send(d.surface, 6, [])
+    }
+}
+
+pub fn Screen.move_window(mut d: Screen) { d.wire.send(d.top, 5, [d.seat.to_i32(), d.serial.to_i32()]) }
+pub fn Screen.minimize(mut d: Screen) { d.wire.send(d.top, 13, []) }
+pub fn Screen.toggle_maximized(mut d: Screen) { d.wire.send(d.top, if d.maximized { 10 } else { 9 }, []) }

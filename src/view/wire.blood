@@ -14,6 +14,8 @@ pub extern service Sys {
     fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate";
     fn mmap(at: u64, size: u64, access: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
     fn munmap(at: u64, size: u64) -> i32 = "munmap";
+    fn clock(which: i32, @ptr mut t: [i64]) -> i32 = "clock_gettime";
+    fn setlocale(category: i32, name: std.ffi.CStr) -> std.ffi.CStr = "setlocale";
     fn calloc(n: u64, size: u64) -> u64 = "calloc";
     fn free(p: u64) = "free";
     /// Copy bytes to an address.

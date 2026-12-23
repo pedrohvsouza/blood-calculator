@@ -74,18 +74,18 @@ pub struct Painter {
     /// The room the last text needs above and below its baseline.
     pub rise: f64 = 0.0
     pub fall: f64 = 0.0
-    /// The fonts in use, regular and bold; the first of each is the interface's.
-    fonts: [Vec<Font>; 2]
+    /// The fonts in use, regular, bold and italic; the first of each is the interface's.
+    fonts: [Vec<Font>; 3]
     /// All there are, best first, looked through when a character is new.
-    order: [Vec<str>; 2]
+    order: [Vec<str>; 3]
     /// Characters beyond the first font, and which has them.
-    known: [Vec<Known>; 2] = [[], []]
+    known: [Vec<Known>; 3] = [[], [], []]
     /// There is something in `known` worth writing down.
     pub learned: bool = false
 }
 
-pub fn Painter.new(regular: Vec<str>, bold: Vec<str>) -> Painter needs { Draw, Sys } {
-    let p = Painter { fonts: [[], []], order: [regular.clone(), bold.clone()] }
+pub fn Painter.new(regular: Vec<str>, bold: Vec<str>, italic: Vec<str>) -> Painter needs { Draw, Sys } {
+    let p = Painter { fonts: [[], [], []], order: [regular.clone(), bold.clone(), italic.clone()] }
     let _ = Draw.ft_init(mut p.library)
     p.options = Draw.options_new()
     // What GTK asks for: grey smoothing, slight hinting, unrounded widths.
@@ -94,7 +94,7 @@ pub fn Painter.new(regular: Vec<str>, bold: Vec<str>) -> Painter needs { Draw, S
     Draw.options_metrics(p.options, 1)
     p.buffer = Draw.hb_buffer()
     p.glyphs = Sys.calloc(256, 24)
-    for i in 0..2 { if p.order[i].len() > 0 {
+    for i in 0..3 { if p.order[i].len() > 0 {
         let first = p.order[i][0].clone()
         p.fonts[i].push(Font { path: first })
     } }
@@ -207,7 +207,7 @@ pub fn Painter.learn(mut p: Painter, bold: u64, c: u32, path: str) -> u64 {
 /// What was learned about characters, a line for each: weight, character, file.
 pub fn Painter.notes(p: Painter) -> str {
     let s = ""
-    for b in 0..2 { for k in p.known[b] { s.push("$b ${k.c} ${p.fonts[b][k.font].path}\n") } }
+    for b in 0..3 { for k in p.known[b] { s.push("$b ${k.c} ${p.fonts[b][k.font].path}\n") } }
     s
 }
 
@@ -216,7 +216,7 @@ pub fn Painter.recall(mut p: Painter, notes: str) {
         let part = line.split(" ")
         if part.len() < 3 { continue }
         let b = std.text.parse_u64(part[0]) ?? 9
-        if b < 2 {
+        if b < 3 {
             let c = (std.text.parse_u64(part[1]) ?? 0).to_u32()
             let path = part[2].clone()
             let _ = p.learn(b, c, path)
@@ -224,9 +224,8 @@ pub fn Painter.recall(mut p: Painter, notes: str) {
     }
 }
 
-/// Write `s` with its baseline at `y`, unless `dry`. Returns its width.
-pub fn Painter.text(mut p: Painter, s: str, x: f64, y: f64, px: f64, heavy: bool, dry: bool) -> f64 needs { Draw, Sys, std.mem.Arena } {
-    let bold: u64 = if heavy { 1 } else { 0 }
+/// Write `s` with its baseline at `y`, unless `dry`; `bold` is 0 for regular, 1 bold, 2 italic. Returns its width.
+pub fn Painter.text(mut p: Painter, s: str, x: f64, y: f64, px: f64, bold: u64, dry: bool) -> f64 needs { Draw, Sys, std.mem.Arena } {
     if p.fonts[bold].is_empty() { return 0.0 }
     let at = x
     p.rise = 0.0
