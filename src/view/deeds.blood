@@ -109,12 +109,16 @@ priv fn hang(mut v: Face, act: str, arg: str, move l: Layer) {
     for s in v.spots {
         if s.act != act || s.arg != arg { continue }
         l.at = s.x + s.w / 2.0
+        l.left = s.x
         l.top = s.y
-        l.bottom = s.y + s.h
+        l.bottom = s.y + if in_row(l) { 36.0 } else { s.h }
     }
     v.focus = ""
     v.layers.push(move l)
 }
+
+/// Hangs from a row of the preferences rather than from a button.
+priv fn in_row(l: Layer) -> bool { l.name == "pick" && l.page != "kind" && l.page != "from" && l.page != "to" }
 
 priv fn open_menu(mut v: Face, name: str) {
     if v.showing(name) {
@@ -127,6 +131,7 @@ priv fn open_menu(mut v: Face, name: str) {
         l.names = v.own_names(name == "function")
         l.fields = [Field {}]
         l.n = 1
+        l.cold = true
     }
     hang(mut v, "menu", name, move l)
 }
@@ -159,7 +164,7 @@ priv fn open_choices(mut v: Face, what: str) needs { Intl, Glib, std.mem.Arena }
     if !side && what != "kind" {
         // Under the value, at the end of its row.
         let i = v.layers.len() - 1
-        for s in v.spots { if s.act == "choose" && s.arg == what { v.layers[i].at = s.x + s.w - 60.0 } }
+        for s in v.spots { if s.act == "choose" && s.arg == what { v.layers[i].left = s.x + s.w - 120.0 } }
     }
 }
 
@@ -235,6 +240,7 @@ priv fn layer_act(mut v: Face, name: str, arg: str) -> bool needs { Mpc, Intl, G
         }
         "places-less" | "places-more" => {
             v.set.places = if name == "places-more" { std.num.min(v.set.places + 1, 100) } else { std.num.max(v.set.places, 1) - 1 }
+            v.layers[i].fields[0].set("${v.set.places}")
             settings_changed(mut v)
         }
         "flip" => {
@@ -334,7 +340,8 @@ pub fn Face.act(mut v: Face, name: str, arg: str) needs { Mpc, Intl, Glib, std.m
         "answer" => v.pad.insert(arg)
         "copy" => copy(mut v)
         "paste" => v.asks.push(.Paste)
-        "preferences" | "about" => v.layers.push(Layer { name: name.clone() })
+        "about" => v.layers.push(Layer { name: name.clone() })
+        "preferences" => v.layers.push(Layer { name: name.clone(), fields: [Field.of("${v.set.places}")], cold: true })
         "shortcuts" => v.layers.push(Layer { name: name.clone(), fields: [Field {}] })
         "refresh-rates" => {
             v.layers = []
@@ -368,7 +375,7 @@ priv fn copy(mut v: Face) {
 }
 
 /// Text from the clipboard, in one line.
-pub fn Face.paste(mut v: Face, text: str) needs { Mpc, Intl } {
+pub fn Face.paste(mut v: Face, text: str) needs { Mpc, Intl, Glib, std.mem.Arena } {
     let s = text.trim().replace("\n", " ")
     if s == "" { return }
     if v.layers.len() > 0 {
@@ -419,12 +426,18 @@ priv fn refusal(v: Face, name: str, functions: bool) -> str needs { Intl } {
 }
 
 /// A field of a layer was edited.
-priv fn field_edited(mut v: Face, i: u64) needs { Intl } {
+priv fn field_edited(mut v: Face, i: u64) needs { Mpc, Intl, Glib, std.mem.Arena } {
     let name = v.layers[i].name.clone()
     if name == "memory" || name == "function" {
         for k in 0..v.layers[i].fields[0].text.len() { if v.layers[i].fields[0].text[k] == ' ' { v.layers[i].fields[0].text[k] = '_' } }
         let s = v.layers[i].fields[0].string()
         v.layers[i].error = if s == "" { "" } else { refusal(v, s, name == "function") }
+    } else if name == "preferences" {
+        let n = std.text.parse_u64(v.layers[i].fields[0].string()) ?? v.set.places
+        if n <= 100 && n != v.set.places {
+            v.set.places = n
+            settings_changed(mut v)
+        }
     } else if name != "finance" && name != "character" {
         v.layers[i].scroll = 0.0
     }
@@ -695,6 +708,7 @@ priv fn layer_key(mut v: Face, key: u32, low: u32, scalar: u32, held: u32) needs
     let i = v.layers.len() - 1
     let name = v.layers[i].name.clone()
     let mods = held & (HELD_CTRL | HELD_ALT)
+    if !(key >= 0xFFE1 && key <= 0xFFEE) { v.layers[i].cold = false }
     let has_field = !v.layers[i].fields.is_empty() && v.layers[i].page != "" == (name == "pick")
     let enter = key == 0xFF0D || key == 0xFF8D
     if key == 0xFF1B || (mods == HELD_CTRL && low == 'w' && is_dialog(name)) { return v.act("dismiss", "") }
@@ -959,6 +973,7 @@ pub fn Face.button(mut v: Face, mut p: Painter, code: u32, down: bool) needs { D
     if v.layers.len() > 0 {
         let l = v.layers.len() - 1
         v.layers[l].on = std.text.parse_u64(arg) ?? 0
+        v.layers[l].cold = false
     } else if arg == "from" || arg == "to" {
         v.take_side(if arg == "from" { 0 } else { 1 })
     }

@@ -330,7 +330,7 @@ priv fn selector(mut v: Face, mut p: Painter, name: str, title: str, x: f64, y: 
     let how = v.touch("choose", name, "", x, y, w, 34.0)
     let open = v.layers.len() > 0 && v.layers[0].page == name
     if how > 0 || open {
-        p.fg(if how == 2 { 0.16 } else if open { 0.1 } else { 0.07 })
+        p.fg(if open { 0.3 } else if how == 2 { 0.16 } else { 0.07 })
         p.round(x, y, w, 34.0, 9.0)
     }
     p.fg(1.0)

@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """A Wayland compositor of one window, for tests: it runs the calculator, acts on it and keeps pictures.
 stage.py PROGRAM[ ARGS] -- ACTION...
-  type TEXT | text (of the clipboard) | key [ctrl+][alt+][shift+]NAME | click X Y | move X Y | wheel X Y N | size W H | shot FILE.png | mem"""
+  other ACTION... end (in the next window) | type TEXT | text (of the clipboard) | key [ctrl+][alt+][shift+]NAME | click X Y | move X Y | wheel X Y N | size W H | shot FILE.png | mem"""
 import sys, os, socket, struct, mmap, tempfile, subprocess, time, array, select, ctypes
 from ctypes import c_void_p as P, c_char_p as S, c_uint32 as U
 from PIL import Image
@@ -93,27 +93,39 @@ def keep(im, name):
     x, y, w, h = [round(v * scale) for v in box]
     if name.endswith('.full.png'): Image.alpha_composite(Image.new('RGBA', im.size, (120, 140, 160, 255)), im).convert('RGB').save(name)
     else: im.crop((x, y, x + w, y + h)).convert('RGB').save(name)
-pump(.3); it = iter(acts)
-for a in it:
-    if dead: break
-    if a == 'type':
-        for c in next(it): key(c)
-    elif a == 'key': key(next(it))
-    elif a in ('move', 'click', 'wheel'):
-        move(int(next(it)), int(next(it)))
-        if a == 'click': pump(.02); [ev(one('wl_pointer'), 3, struct.pack('<4I', 7, 0, 0x110, s)) for s in (1, 0)]
-        if a == 'wheel': ev(one('wl_pointer'), 4, struct.pack('<IIi', 0, 0, int(next(it)) * 256))
-    elif a == 'size': size[:] = int(next(it)), int(next(it)); configure()
-    elif a == 'rclick': move(int(next(it)), int(next(it))); pump(.02); [ev(one('wl_pointer'), 3, struct.pack('<4I', 7, 0, 0x111, s)) for s in (1, 0)]
-    elif a == 'wait': time.sleep(float(next(it))); pump()
-    elif a == 'text':
-        r, w = os.pipe(); m = 'text/plain'; ev(copied, 1, s4(m), w); os.close(w); pump(); print('clipboard:', os.read(r, 9999).decode())
-    elif a == 'mem':
-        pump(); r = dict(l.split()[:2] for l in open(f'/proc/{app.pid}/smaps_rollup') if ':' in l and 'kB' in l); st = open(f'/proc/{app.pid}/stat').read().split()
-        print({k: int(r[k + ':']) for k in ('Pss', 'Private_Dirty', 'Shared_Dirty')}, 'cpu_ms', 10 * (int(st[13]) + int(st[14])), 'pictures', count)
-    elif a == 'shot':
-        pump(); m, off, w, h, st = bufs[shown[one('wl_surface')]]
-        keep(Image.frombuffer('RGBA', (w, h), m[off:off + st * h], 'raw', 'BGRA', st, 1), next(it))
-    pump(.03)
+def perform(acts):
+    global con, inside, inp, dead, size; it = iter(acts)
+    for a in it:
+        if dead: break
+        if a == 'other':
+            # The next window has a connection of its own: another process attends to it.
+            end = acts.index('end', acts.index('other')); mine = acts[acts.index('other') + 1:end]; [next(it) for _ in range(len(mine) + 1)]
+            if os.fork() == 0:
+                con, _ = srv.accept(); con.setblocking(False); inside = False; inp = b''; dead = False; size = [0, 0]
+                for d_ in (pools, bufs, role, attached, shown, kind): d_.clear()
+                kind[1] = 'wl_display'; pump(.4); perform(mine)
+                while not dead: pump(5)
+                os._exit(0)
+            pump(.8)
+        elif a == 'type':
+            for c in next(it): key(c)
+        elif a == 'key': key(next(it))
+        elif a in ('move', 'click', 'wheel'):
+            move(int(next(it)), int(next(it)))
+            if a == 'click': pump(.02); [ev(one('wl_pointer'), 3, struct.pack('<4I', 7, 0, 0x110, s)) for s in (1, 0)]
+            if a == 'wheel': ev(one('wl_pointer'), 4, struct.pack('<IIi', 0, 0, int(next(it)) * 256))
+        elif a == 'size': size[:] = int(next(it)), int(next(it)); configure()
+        elif a == 'rclick': move(int(next(it)), int(next(it))); pump(.02); [ev(one('wl_pointer'), 3, struct.pack('<4I', 7, 0, 0x111, s)) for s in (1, 0)]
+        elif a == 'wait': time.sleep(float(next(it))); pump()
+        elif a == 'text':
+            r, w = os.pipe(); m = 'text/plain'; ev(copied, 1, s4(m), w); os.close(w); pump(); print('clipboard:', os.read(r, 9999).decode())
+        elif a == 'mem':
+            pump(); r = dict(l.split()[:2] for l in open(f'/proc/{app.pid}/smaps_rollup') if ':' in l and 'kB' in l); st = open(f'/proc/{app.pid}/stat').read().split()
+            print({k: int(r[k + ':']) for k in ('Pss', 'Private_Dirty', 'Shared_Dirty')}, 'cpu_ms', 10 * (int(st[13]) + int(st[14])), 'pictures', count)
+        elif a == 'shot':
+            pump(); m, off, w, h, st = bufs[shown[one('wl_surface')]]
+            keep(Image.frombuffer('RGBA', (w, h), m[off:off + st * h], 'raw', 'BGRA', st, 1), next(it))
+        pump(.03)
+pump(.3); perform(acts)
 if app.poll() is None and not dead: app.kill()
 print('ended by itself' if dead else 'stopped', app.wait())

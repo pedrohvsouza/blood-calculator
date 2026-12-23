@@ -21,6 +21,10 @@ pub extern service Draw {
     fn ungroup(c: u64) = "cairo_pop_group_to_source";
     fn fill(c: u64) = "cairo_fill";
     fn clip(c: u64) = "cairo_clip";
+    fn stroke(c: u64) = "cairo_stroke";
+    fn thick(c: u64, w: f64) = "cairo_set_line_width";
+    fn cap(c: u64, how: i32) = "cairo_set_line_cap";
+    fn join(c: u64, how: i32) = "cairo_set_line_join";
     fn rect(c: u64, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle";
     fn arc(c: u64, x: f64, y: f64, r: f64, from: f64, to: f64) = "cairo_arc";
     fn begin(c: u64) = "cairo_new_sub_path";
@@ -155,7 +159,9 @@ pub fn Painter.icon(p: Painter, name: str, x: f64, y: f64, size: f64, flip: bool
     Draw.save(p.c)
     Draw.shift(p.c, x, if flip { y + size } else { y })
     Draw.scale(p.c, size / 16.0, if flip { -size / 16.0 } else { size / 16.0 })
+    let line = false
     for step in icon_path(name).split(" ") {
+        if step == "" { continue }
         let v: [f64; 6] = [0.0; 6]
         let n: u64 = 0
         if step.len() > 1 {
@@ -169,10 +175,19 @@ pub fn Painter.icon(p: Painter, name: str, x: f64, y: f64, size: f64, flip: bool
             'M' => Draw.move_to(p.c, v[0], v[1])
             'L' => Draw.line_to(p.c, v[0], v[1])
             'C' => Draw.curve_to(p.c, v[0], v[1], v[2], v[3], v[4], v[5])
+            'S' => line = true
             _ => Draw.close(p.c)
         }
     }
-    Draw.fill(p.c)
+    if line {
+        Draw.thick(p.c, 2.0)
+        // Round ends and corners.
+        Draw.cap(p.c, 1)
+        Draw.join(p.c, 1)
+        Draw.stroke(p.c)
+    } else {
+        Draw.fill(p.c)
+    }
     Draw.restore(p.c)
 }
 

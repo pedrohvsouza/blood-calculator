@@ -33,10 +33,16 @@ pub fn run_window(path: str, equations: Vec<str>, start: Option<Mode>) -> u8 nee
     }
     if !d.open_window(std.os.env("XDG_ACTIVATION_TOKEN") ?? "") { return 1 }
     for line in equations { if line.trim() == "" { d.panes[0].v.calculate() } else { d.panes[0].v.pad.set_text(line) } }
-    while d.panes.len() > 0 {
+    while true {
         let next: i64 = 0
+        // From the last one: a window that closes leaves the list.
+        let k = d.panes.len()
+        while k > 0 {
+            k -= 1
+            d.follow(k)
+        }
+        if d.panes.is_empty() { return 0 }
         for i in 0..d.panes.len() {
-            d.follow(i)
             let due = d.show(i)
             if due > 0 && (next == 0 || due < next) { next = due }
         }
@@ -141,7 +147,7 @@ priv fn Desk.wait(mut d: Desk, until: i64) -> bool needs { Sys, Draw, Keys, Glib
         fds.push(d.panes[i].s.pipe)
         let again = d.panes[i].s.next_repeat()
         if again > 0 && (next == 0 || again < next) { next = again }
-        if d.panes[i].s.inputs.len() > 0 { ready = true }
+        if d.panes[i].s.inputs.len() > 0 || !d.panes[i].v.open { ready = true }
     }
     let ms: i64 = if ready { 0 } else if next == 0 { -1 } else { std.num.max(next - clock_ms(), 0) }
     let said = wait_for(fds, ms.to_i32())
@@ -303,10 +309,12 @@ priv fn Desk.remember(mut d: Desk, i: u64) needs { Glib, std.mem.Arena } {
 // Read from the cache the first time one is needed, and downloaded then if they are older than
 // the preferences allow. A calculator that never meets a currency never does either.
 
-priv fn read_rates(mut v: Face) needs { Mpc, Glib, std.mem.Arena } {
+priv fn read_rates(mut v: Face) needs { Sys, Mpc, Glib, std.mem.Arena } {
     let files: Vec<str> = []
     for name in RATE_FILES { files.push(read_cache(name)) }
     v.pad.e.load_rates(files)
+    // Reading them takes much more room than keeping them.
+    let _ = Sys.trim(0)
 }
 
 /// Have the rates in memory, and up to date: at once if `force`, else when they have aged.

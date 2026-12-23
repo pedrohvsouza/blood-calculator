@@ -180,7 +180,7 @@ pub fn Face.touch(mut v: Face, act: str, arg: str, tip: str, x: f64, y: f64, w: 
 /// The ring around what the Tab key has reached.
 pub fn Face.ring(v: Face, p: Painter, act: str, arg: str, x: f64, y: f64, w: f64, h: f64, r: f64) needs { Draw } {
     if v.focus == "" || v.level != v.layers.len() || v.focus != "$act|$arg" { return }
-    p.ink(p.look.accent_text, if p.look.contrast { 0.8 } else { 0.5 })
+    p.glow(if p.look.contrast { 0.8 } else { 0.5 })
     p.outline(x, y, w, h, r, 2.0)
 }
 
@@ -201,7 +201,7 @@ pub fn edited(mut p: Painter, text: [u32], cursor: u64, anchor: u64, bold: Optio
     if cursor != anchor {
         let from = x + width_to(mut p, text, std.num.min(cursor, anchor), bold, px, font)
         let to = x + width_to(mut p, text, std.num.max(cursor, anchor), bold, px, font)
-        p.ink(if red { p.look.red } else { p.look.accent }, 0.3)
+        p.ink(if red { p.look.blame } else { p.look.accent }, 0.3)
         p.fill(from, y - px * 1.069, to - from, std.f64.ceil(px * 1.362))
     }
     if red { p.ink(p.look.red, 1.0) } else { p.fg(1.0) }
@@ -209,7 +209,7 @@ pub fn edited(mut p: Painter, text: [u32], cursor: u64, anchor: u64, bold: Optio
     for part in parts(text.len(), bold) {
         at += p.text(str_of(text[part.0..part.1]), at, y, px, if part.2 { BOLD } else { font }, false)
     }
-    if caret {
+    if caret && cursor == anchor {
         let c = width_to(mut p, text, cursor, bold, px, font)
         p.fill(std.f64.floor(x + c) - 1.0, half(y - px * 1.069), 2.0, std.f64.ceil(px * 1.362))
     }
@@ -693,7 +693,7 @@ pub fn button(mut v: Face, mut p: Painter, c: Cell, x: f64, y: f64, w: f64, h: f
     } else {
         let more = if c.look == 1 { 0.1 } else { 0.0f64 }
         let light = if off { 0.05 + more / 2.0 } else if how == 2 { 0.3 + more / 2.0 } else if on { if how == 1 { 0.35 } else { 0.3 } } else if how == 1 { 0.15 + more } else { 0.1 + more }
-        if accent { p.ink(p.look.accent_text, light) } else { p.fg(light) }
+        if accent { p.glow(light) } else { p.fg(light) }
         p.round(x, y, w, h, 9.0)
         if p.look.contrast {
             p.fg(p.look.border)

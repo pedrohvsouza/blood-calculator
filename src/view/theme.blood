@@ -9,6 +9,10 @@ pub struct Theme {
     /// The accent, and red, as text.
     pub accent_text: u32
     pub red: u32
+    /// Behind selected text that is wrong.
+    pub blame: u32
+    /// `accent_text` before it is cut to what a screen can show, as GTK blends it.
+    pub glow: [f64; 3]
     /// Text: its colour and how opaque it is.
     pub text: u32
     pub strong: f64
@@ -32,13 +36,13 @@ pub fn Theme.new(dark: bool, contrast: bool, accent: u32) -> Theme {
     let faint = if contrast { 0.4 } else { 0.5f64 }
     if dark {
         return Theme {
-            dark, contrast, accent, accent_text: vivid(accent, 0.85, true), red: 0xff938c, text: 0xffffff, strong: 1.0,
+            dark, contrast, accent, accent_text: vivid(accent, 0.85, true), red: 0xff938c, blame: 0xc01c28, glow: vivid_parts(accent, 0.85, true), text: 0xffffff, strong: 1.0,
             window: 0x222226, bar: 0x2e2e32, card: 0x333337, history: 0x3d3d40, amount: 0x323236, popover: 0x36363a,
             shade: 0.36, veil: 0.5, border, dim, faint,
         }
     }
     Theme {
-        dark, contrast, accent, accent_text: vivid(accent, 0.5, false), red: 0xc30000, text: 0x000006, strong: if contrast { 1.0 } else { 0.8 },
+        dark, contrast, accent, accent_text: vivid(accent, 0.5, false), red: 0xc30000, blame: 0xe01b24, glow: vivid_parts(accent, 0.5, false), text: 0x000006, strong: if contrast { 1.0 } else { 0.8 },
         window: 0xfafafb, bar: 0xffffff, card: 0xffffff, history: 0xf2f2f2, amount: 0xf2f2f2, popover: 0xffffff,
         shade: 0.07, veil: 0.14, border, dim, faint,
     }
@@ -46,9 +50,8 @@ pub fn Theme.new(dark: bool, contrast: bool, accent: u32) -> Theme {
 
 priv fn linear(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
 
-priv fn gamma(x: f64) -> u32 {
-    let y = if x <= 0.0031308 { 12.92 * x } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
-    (std.f64.clamp(y, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+priv fn gamma(x: f64) -> f64 {
+    if x <= 0.0031308 { 12.92 * x } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
 }
 
 /// Lightness and the two axes of colour in Oklab, from sRGB between 0 and 1.
@@ -66,6 +69,13 @@ pub fn oklab(red: f64, green: f64, blue: f64) -> (f64, f64, f64) {
 
 /// A colour with its Oklab lightness raised to `to` (or lowered, if not `up`).
 priv fn vivid(rgb: u32, to: f64, up: bool) -> u32 {
+    let c = vivid_parts(rgb, to, up)
+    let out: u32 = 0
+    for x in c { out = out << 8 | (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+    out
+}
+
+priv fn vivid_parts(rgb: u32, to: f64, up: bool) -> [f64; 3] {
     let (light, x, y) = oklab((rgb >> 16 & 255).to_f64() / 255.0, (rgb >> 8 & 255).to_f64() / 255.0, (rgb & 255).to_f64() / 255.0)
     light = if up { std.f64.max(light, to) } else { std.f64.min(light, to) }
     let p = light + 0.3963377774 * x + 0.2158037573 * y
@@ -77,11 +87,23 @@ priv fn vivid(rgb: u32, to: f64, up: bool) -> u32 {
     let red = gamma(4.0767416621 * p - 3.3077115913 * q + 0.2309699292 * t)
     let green = gamma(-1.2684380046 * p + 2.6097574011 * q - 0.3413193965 * t)
     let blue = gamma(-0.0041960863 * p - 0.7034186147 * q + 1.7076147010 * t)
-    red << 16 | green << 8 | blue
+    [red, green, blue]
 }
 
 /// The text colour, so opaque.
 pub fn Painter.fg(p: Painter, a: f64) needs { Draw } { p.ink(p.look.text, a * p.look.strong) }
+
+/// The accent as text, `a` opaque: brighter than a screen shows where it lets the window through.
+pub fn Painter.glow(p: Painter, a: f64) needs { Draw } {
+    let c = p.look.glow
+    let over = std.f64.max(std.f64.max(c[0], c[1]), std.f64.max(c[2], 1.0))
+    // As opaque as its brightest part needs, with the others darkened to match.
+    let wide = a * over
+    let behind: [f64; 3] = [(p.look.window >> 16 & 255).to_f64() / 255.0, (p.look.window >> 8 & 255).to_f64() / 255.0, (p.look.window & 255).to_f64() / 255.0]
+    let v: [f64; 3] = [0.0; 3]
+    for i in 0..3 { v[i] = std.f64.clamp((c[i] * a + behind[i] * (wide - a)) / wide, 0.0, 1.0) }
+    Draw.rgba(p.c, v[0], v[1], v[2], std.f64.min(wide, 1.0))
+}
 
 /// The colour of a separator, `k` times as dark.
 pub fn Painter.line(p: Painter, k: f64) needs { Draw } {

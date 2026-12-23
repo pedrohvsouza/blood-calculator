@@ -7,6 +7,7 @@ pub struct Layer {
     pub name: str
     /// What it hangs from: the middle, the top and the bottom of a button. Dialogs have none.
     pub at: f64 = 0.0
+    pub left: f64 = 0.0
     pub top: f64 = 0.0
     pub bottom: f64 = 0.0
     /// A category shown in place of the first page, or what is being chosen.
@@ -20,6 +21,8 @@ pub struct Layer {
     /// The chosen one, a function's number of arguments, or a dialog's number.
     pub n: u64 = 0
     pub error: str = ""
+    /// Nothing was typed or chosen in it yet.
+    pub cold: bool = false
 }
 
 struct Box { x: f64, y: f64, w: f64, h: f64 }
@@ -61,8 +64,10 @@ pub fn Face.draw_layer(mut v: Face, mut p: Painter, i: u64, active: bool) needs 
 /// Returns where its contents go.
 priv fn popover(mut v: Face, p: Painter, i: u64, w: f64, h: f64, up: bool, tail: bool) -> Box needs { Draw } {
     let at = v.layers[i].at
-    let gap = if tail { 12.0 } else { 0.0 }
-    let x = half(std.f64.clamp(at - (w + 2.0) / 2.0, 0.0, std.f64.max(v.w - w - 2.0, 0.0)))
+    // A list of choices hangs from its button's left edge.
+    let list = v.layers[i].name == "pick"
+    let gap = if tail { 12.0 } else if list { 6.0 } else { 0.0 }
+    let x = half(std.f64.clamp(if list { v.layers[i].left } else { at - (w + 2.0) / 2.0 }, 0.0, std.f64.max(v.w - w - 2.0, 0.0)))
     let y = if up { v.layers[i].top - gap - h - 2.0 } else { v.layers[i].bottom + gap }
     if y + h + 2.0 > v.h { y = std.f64.max(v.h - h - 2.0, 0.0) }
     if y < 0.0 { y = 0.0 }
@@ -121,26 +126,26 @@ priv fn menu_lines(v: Face, name: str) -> Vec<Line> needs { Intl } {
             let keys: [str; 6] = ["B", "A", "F", "P", "K", "C"]
             for i in 0..6 {
                 let title = "${std.text.upper(MODES[i][0..1])}${MODES[i][1..]}"
-                out.push(line(intl(title), "Ctrl+Alt+${keys[i]}", "mode", MODES[i], if mode_name(v.mode) == MODES[i] { 4 } else { 3 }))
+                out.push(line(plain(intl("_$title")), "Ctrl+Alt+${keys[i]}", "mode", MODES[i], if mode_name(v.mode) == MODES[i] { 4 } else { 3 }))
             }
         }
         "main" => {
-            out.push(line(plain(intl("New _Window")), "Ctrl+N", "new-window", "", 0))
+            out.push(line(plain(intl("_New Window")), "Ctrl+N", "new-window", "", 0))
             if v.mode != Mode.Conversion {
                 out.push(line("", "", "", "", 1))
-                out.push(line(plain(intl("Clear _History")), "Ctrl+Escape", "clear-history", "", 0))
+                out.push(line(plain(intl("_Clear History")), "Ctrl+Escape", "clear-history", "", 0))
             }
             out.push(line("", "", "", "", 1))
             out.push(line(intl("Result Format"), "", "", "", 2))
             for s in STYLES {
                 let title = "${std.text.upper(s[0..1])}${s[1..]}"
-                out.push(line(intl(title), "", "number-format", s, if style_name(v.set.style) == s { 4 } else { 3 }))
+                out.push(line(plain(intl("_$title")), "", "number-format", s, if style_name(v.set.style) == s { 4 } else { 3 }))
             }
             out.push(line("", "", "", "", 1))
             out.push(line(plain(intl("_Preferences")), "Ctrl+,", "preferences", "", 0))
             out.push(line(plain(intl("_Keyboard Shortcuts")), "Ctrl+?", "shortcuts", "", 0))
             out.push(line(plain(intl("_Help")), "F1", "help", "", 0))
-            out.push(line(plain(intl("_About Calculator")), "", "about", "", 0))
+            out.push(line(plain(intl("A_bout Calculator")), "", "about", "", 0))
         }
         "base" => for b in ["2", "8", "10", "16"] { out.push(line(intl(base_title((std.text.parse_u64(b) ?? 10).to_i64())), "", "set-base", b, 0)) }
         "word_size" => for n in ["8", "16", "32", "64"] { out.push(line(fill(intl_n("%d-bit", "%d-bit", std.text.parse_u64(n) ?? 8), n), "", "set-word-size", n, 0)) }
@@ -204,7 +209,7 @@ priv fn menu(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.m
 pub fn Face.entry(mut v: Face, mut p: Painter, i: u64, k: u64, x: f64, base: f64, w: f64, hint: str, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
     let f = v.layers[i].fields[k].text.clone()
     let (cursor, anchor) = (v.layers[i].fields[k].cursor, v.layers[i].fields[k].anchor)
-    let here = v.layers[i].on == k && i + 1 == v.layers.len() && active
+    let here = v.layers[i].on == k && i + 1 == v.layers.len() && active && !v.layers[i].cold
     let caret = width_to(mut p, f, cursor, .None, EM, REGULAR)
     let slide = v.layers[i].fields[k].slide
     if caret - slide > w - 2.0 { slide = caret - w + 2.0 }
@@ -230,8 +235,8 @@ priv fn entry_box(v: Face, p: Painter, i: u64, k: u64, x: f64, y: f64, w: f64) n
         p.fg(p.look.border)
         p.outline(x, y, w, 34.0, 9.0, 1.0)
     }
-    if v.layers[i].on == k && i + 1 == v.layers.len() {
-        if v.layers[i].error != "" { p.ink(p.look.red, 0.5) } else { p.ink(p.look.accent_text, 0.5) }
+    if v.layers[i].on == k && i + 1 == v.layers.len() && !v.layers[i].cold {
+        if v.layers[i].error != "" { p.ink(p.look.red, 0.5) } else { p.glow(0.5) }
         p.outline(x, y, w, 34.0, 9.0, 2.0)
     }
 }
@@ -331,7 +336,7 @@ priv fn names(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Draw, S
                 p.fg(if how == 2 { 0.2 } else { 0.07 })
                 p.fill(x + 1.0, y, 32.0, 34.0)
             }
-            p.fg(if can { 1.0 } else { p.look.faint })
+            p.fg(if can { 1.0 } else { 0.3 })
             p.icon(if k == 0 { "value-decrease" } else { "value-increase" }, x + 9.0, y + 9.0, 16.0, false)
         }
         small_button(mut v, p, "list-add", "name-done", "Add Function", b.x + 210.0, y, 34.0, ok)
@@ -574,11 +579,23 @@ priv fn switch_at(p: Painter, on: bool, x: f64, y: f64) needs { Draw } {
     p.round(at, y + 3.0, 20.0, 20.0, 10.0)
 }
 
-/// A value and a small arrow at the end of a row.
-priv fn chosen(mut p: Painter, value: str, x: f64, y: f64, w: f64) needs { Draw, Sys, std.mem.Arena } {
-    p.fg(1.0)
+/// A row that shows a value with a small arrow at its end; a long title takes two lines.
+priv fn choice(mut v: Face, mut p: Painter, title: str, arg: str, value: str, x: f64, y: f64, w: f64, last: bool) needs { Draw, Sys, std.mem.Arena } {
     let wide = std.f64.ceil(p.text(value, 0.0, 0.0, EM, REGULAR, true))
-    let _ = p.text(value, x + w - 38.0 - wide, y + 17.0 + BASE, EM, REGULAR, false)
+    let long = std.f64.ceil(p.text(title, 0.0, 0.0, EM, REGULAR, true))
+    let fits = long + wide + 58.0 <= w
+    item(mut v, mut p, if fits { title } else { "" }, "choose", arg, x, y, w, last)
+    p.fg(1.0)
+    let room = if fits { wide } else { std.f64.min(wide, std.f64.max(w * 0.206, w - 58.0 - long)) }
+    if !fits {
+        let lines = wrapped(mut p, title, w - 60.0 - room, EM, REGULAR, true)
+        for k in 0..std.num.min(lines.len(), 2) {
+            let _ = p.text(lines[k], x + 14.0, y + 8.0 + BASE + 18.0 * k.to_f64(), EM, REGULAR, false)
+        }
+    }
+    let shown = fitted(mut p, value, room, EM, REGULAR)
+    let used = if fits { wide } else { std.f64.ceil(p.text(shown, 0.0, 0.0, EM, REGULAR, true)) }
+    let _ = p.text(shown, x + w - 38.0 - used, y + 17.0 + BASE, EM, REGULAR, false)
     p.icon("pan-down", x + w - 30.0, y + 19.0, 16.0, false)
 }
 
@@ -600,7 +617,7 @@ pub fn Face.options(v: Face, what: str) -> (Vec<str>, u64) needs { Intl } {
             now = angle_index(v.set.angle)
         }
         "word" => for i in 0..4 {
-            names.push(intl("${WORDS[i]}-bit"))
+            names.push(fill(intl_n("%d-bit", "%d-bit", WORDS[i]), "${WORDS[i]}"))
             if WORDS[i] == v.set.word { now = i }
         }
         "refresh" => {
@@ -628,10 +645,24 @@ priv fn preferences(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl
     heading(mut p, intl("General"), x, y)
     y += 40.0
     card(p, x, y, w, 274.0)
-    item(mut v, mut p, intl("Number of Decimals"), "", "", x, y, w, false)
+    item(mut v, mut p, plain(intl("Number of _Decimals")), "", "", x, y, w, false)
+    p.fg(1.0)
     let n = "${v.set.places}"
     let wide = std.f64.ceil(p.text(n, 0.0, 0.0, EM, REGULAR, true))
-    let _ = p.text(n, x + w - 92.0 - 8.0 - wide, y + 17.0 + BASE, EM, REGULAR, false)
+    if v.layers[i].cold || i + 1 < v.layers.len() {
+        let _ = p.text(n, x + w - 100.0 - wide, y + 17.0 + BASE, EM, REGULAR, false)
+        v.spots.push(Spot { x: x + w - 130.0, y, w: 38.0, h: 54.0, act: "text", arg: "0", tip: "", size: EM, font: REGULAR, left: x + w - 100.0 - wide })
+    } else {
+        let f = v.layers[i].fields[0].string()
+        let room = std.f64.ceil(p.text(f, 0.0, 0.0, EM, REGULAR, true))
+        v.entry(mut p, i, 0, x + w - 100.0 - room, y + 17.0 + BASE, room, "", true)
+        p.glow(0.5)
+        Draw.rule(p.c, 1)
+        p.trace_corners(x - 1.0, y - 1.0, w + 2.0, 57.0, 13.0, 0.0)
+        p.trace_corners(x + 1.0, y + 1.0, w - 2.0, 53.0, 11.0, 0.0)
+        Draw.fill(p.c)
+        Draw.rule(p.c, 0)
+    }
     for k in 0..2 {
         let bx = x + w - 86.0 + 40.0 * k.to_f64()
         let can = if k == 0 { v.set.places > 0 } else { v.set.places < 100 }
@@ -644,35 +675,32 @@ priv fn preferences(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl
         v.ring(p, act, "", bx, y + 12.0, 30.0, 30.0, 15.0)
     }
     y += 55.0
-    item(mut v, mut p, intl("Trailing Zeroes"), "flip", "zeroes", x, y, w, false)
+    item(mut v, mut p, plain(intl("Trailing _Zeroes")), "flip", "zeroes", x, y, w, false)
     switch_at(p, v.set.zeroes, x + w - 60.0, y + 14.0)
     y += 55.0
-    item(mut v, mut p, intl("Group Digits"), "flip", "grouped", x, y, w, false)
+    item(mut v, mut p, plain(intl("_Group Digits")), "flip", "grouped", x, y, w, false)
     switch_at(p, v.set.grouped, x + w - 60.0, y + 14.0)
     y += 55.0
-    item(mut v, mut p, intl("Angle Units"), "choose", "angle", x, y, w, false)
     let (angles, angle) = v.options("angle")
-    chosen(mut p, angles[angle], x, y, w)
+    choice(mut v, mut p, plain(intl("_Angle Units")), "angle", angles[angle], x, y, w, false)
     y += 55.0
-    item(mut v, mut p, intl("Word Size"), "choose", "word", x, y, w, true)
     let (sizes, size) = v.options("word")
-    chosen(mut p, sizes[size], x, y, w)
+    choice(mut v, mut p, plain(intl("_Word Size")), "word", sizes[size], x, y, w, true)
     y += 54.0 + 24.0
     heading(mut p, intl("Currency Conversion"), x, y)
     y += 40.0
     card(p, x, y, w, 164.0)
-    item(mut v, mut p, intl("Exchange Rate Refresh Interval"), "choose", "refresh", x, y, w, false)
     let (times, time) = v.options("refresh")
-    chosen(mut p, times[time], x, y, w)
+    choice(mut v, mut p, plain(intl("E_xchange Rate Refresh Interval")), "refresh", times[time], x, y, w, false)
     y += 55.0
-    item(mut v, mut p, intl("Currency Display"), "choose", "currency", x, y, w, false)
     let (ways, way) = v.options("currency")
-    chosen(mut p, ways[way], x, y, w)
+    choice(mut v, mut p, plain(intl("_Currency Display")), "currency", ways[way], x, y, w, false)
     y += 55.0
-    item(mut v, mut p, intl("Favorite Currencies"), "favorites", "", x, y, w, true)
+    item(mut v, mut p, plain(intl("_Favorite Currencies")), "favorites", "", x, y, w, true)
+    p.fg(1.0)
     p.icon("go-next", x + w - 30.0, y + 19.0, 16.0, false)
     Draw.restore(p.c)
-    sheet_title(mut v, mut p, b, intl("Preferences"))
+    sheet_title(mut v, mut p, b, intl_adw("Preferences"))
 }
 
 /// The rows of `UNITS` that are currencies, in the alphabetical order of the user's language.
@@ -764,7 +792,7 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
     for k in 0..SHORTCUTS.len() {
         if SHORTCUTS[k].keys == "" {
             sections.push((k, 0))
-        } else if want == "" || std.text.lower(intl(SHORTCUTS[k].title)).contains(want) {
+        } else if want == "" || std.text.lower(intl_in("shortcuts dialog", SHORTCUTS[k].title)).contains(want) {
             kept.push(k)
             let n = sections.len() - 1
             sections[n].1 += 1
@@ -772,7 +800,7 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
     }
     // Buttons that lead to the sections, centred in lines.
     let chips: Vec<(str, f64)> = []
-    for s in sections { chips.push((intl(SHORTCUTS[s.0].title), 0.0)) }
+    for s in sections { chips.push((intl_in("shortcuts dialog", SHORTCUTS[s.0].title), 0.0)) }
     let lines: Vec<(u64, u64, f64)> = []
     let (from, run) = (0u64, 0.0f64)
     for k in 0..chips.len() {
@@ -813,7 +841,7 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
     for s in sections {
         starts.push("${(y - top - 6.0).to_i64()}")
         if s.1 == 0 { continue }
-        heading(mut p, intl(SHORTCUTS[s.0].title), x, y)
+        heading(mut p, intl_in("shortcuts dialog", SHORTCUTS[s.0].title), x, y)
         y += 40.0
         card(p, x, y, w, 55.0 * s.1.to_f64() - 1.0)
         for r in 0..s.1 {
@@ -829,12 +857,19 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
                     p.fg(0.1)
                     p.round(at, y + 11.0, size, 31.0, 6.0)
                     p.line(1.0)
-                    p.fill(at + 3.0, y + 40.0, size - 6.0, 2.0)
+                    Draw.save(p.c)
+                    p.trace(at, y + 11.0, size, 31.0, 6.0)
+                    Draw.clip(p.c)
+                    Draw.rule(p.c, 1)
+                    Draw.rect(p.c, at, y + 7.0, size, 35.0)
+                    p.trace(at, y + 9.0, size, 31.0, 6.0)
+                    Draw.fill(p.c)
+                    Draw.restore(p.c)
                     p.fg(1.0)
                     centred(mut p, cap, at, y + 11.0, size, 31.0, EM, REGULAR)
                     at -= 6.0
                 }
-                let title = fitted(mut p, intl(SHORTCUTS[k].title), at - x - 18.0, EM, REGULAR)
+                let title = fitted(mut p, intl_in("shortcuts dialog", SHORTCUTS[k].title), at - x - 18.0, EM, REGULAR)
                 p.fg(1.0)
                 let _ = p.text(title, x + 12.0, y + 17.0 + BASE, EM, REGULAR, false)
                 if r + 1 < s.1 {
@@ -900,7 +935,7 @@ priv fn about(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.
     logo(p, b.x + std.f64.floor((b.w - 128.0) / 2.0), y + 58.0)
     p.fg(1.0)
     centred(mut p, intl("Calculator"), b.x, y + 192.0, b.w, 33.0, EM * 1.81, BOLD)
-    centred(mut p, "The GNOME Project", b.x, y + 231.0, b.w, 19.0, EM, REGULAR)
+    centred(mut p, "GNOME Calculator, rewritten in Blood", b.x, y + 231.0, b.w, 19.0, EM, REGULAR)
     let pill = std.f64.ceil(p.text(VERSION, 0.0, 0.0, EM, BOLD, true)) + 36.0
     let px = b.x + std.f64.floor((b.w - pill) / 2.0)
     p.ink(p.look.accent, 0.2)
@@ -908,7 +943,7 @@ priv fn about(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.
     p.ink(p.look.accent_text, 1.0)
     centred(mut p, VERSION, px, y + 259.0, pill, 30.0, EM, BOLD)
     card(p, x, y + 313.0, w, 54.0)
-    item(mut v, mut p, intl_adw("Website"), "open", "https://apps.gnome.org/Calculator", x, y + 313.0, w, true)
+    item(mut v, mut p, plain(intl_adw("_Website")), "open", "https://apps.gnome.org/Calculator", x, y + 313.0, w, true)
     p.icon("adw-external-link", x + w - 30.0, y + 332.0, 16.0, false)
     card(p, x, y + 385.0, w, text)
     p.fg(p.look.dim)
@@ -938,13 +973,13 @@ priv fn form_row(mut v: Face, mut p: Painter, i: u64, k: u64, title: str, x: f64
     p.fg(p.look.dim)
     let _ = p.text(title, x + 14.0, y + 8.0 + 11.8779, EM / 1.2, REGULAR, false)
     let here = v.layers[i].on == k && i + 1 == v.layers.len()
-    v.entry(mut p, i, k, x + 14.0, y + 27.0 + BASE, w - if here { 28.0 } else { 68.0 }, "", active)
+    v.entry(mut p, i, k, x + 14.0, y + 26.0 + BASE, w - if here { 28.0 } else { 68.0 }, "", active)
     if !last {
         p.line(1.0)
         p.fill(x, y + 54.0, w, 1.0)
     }
     if here {
-        p.ink(p.look.accent_text, 0.5)
+        p.glow(0.5)
         Draw.rule(p.c, 1)
         p.trace_corners(x - 1.0, y - 1.0, w + 2.0, 57.0, if first { 13.0 } else { 0.0 }, if last { 13.0 } else { 0.0 })
         p.trace_corners(x + 1.0, y + 1.0, w - 2.0, 53.0, if first { 11.0 } else { 0.0 }, if last { 11.0 } else { 0.0 })
@@ -952,7 +987,7 @@ priv fn form_row(mut v: Face, mut p: Painter, i: u64, k: u64, title: str, x: f64
         Draw.rule(p.c, 0)
     } else {
         p.fg(1.0)
-        p.icon("document-edit", x + w - 39.0, y + 19.0, 16.0, false)
+        p.icon("adw-entry-edit", x + w - 39.0, y + 19.0, 16.0, false)
     }
 }
 
@@ -962,7 +997,7 @@ priv fn finance_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs { 
     // The width comes first: the description's lines depend on it.
     let guess = column(Box { x: 0.0, y: 0.0, w: if v.w <= 450.0 { v.w } else { std.f64.min(462.0, v.w - 24.0) }, h: 0.0 })
     let lines = wrapped(mut p, intl(FINANCE[n].about), guess.1, EM, REGULAR, true)
-    let words = std.f64.ceil(18.6667 * lines.len().to_f64())
+    let words = std.f64.ceil(18.6667 * lines.len().to_f64() - 0.1)
     let rows = 55.0 * titles.len().to_f64() - 1.0
     let all = 24.0 + words + 24.0 + rows + 24.0
     let b = sheet(mut v, p, 462.0, 46.0 + all, true)
@@ -999,9 +1034,8 @@ priv fn character_form(mut v: Face, mut p: Painter, i: u64, active: bool) needs 
     let x = b.x + 24.0
     let w = b.w - 48.0
     card(p, x, b.y + 81.0, w, 109.0)
-    item(mut v, mut p, intl("Convert to"), "choose", "code", x, b.y + 136.0, w, true)
     let (names, _) = v.options("code")
-    chosen(mut p, names[v.layers[i].n % 3], x, b.y + 136.0, w)
+    choice(mut v, mut p, intl("Convert to"), "code", names[v.layers[i].n % 3], x, b.y + 136.0, w, true)
     form_row(mut v, mut p, i, 0, intl("Character"), x, b.y + 81.0, w, true, false, active)
     let half_width = std.f64.floor((w - 12.0) / 2.0)
     word_button(mut v, mut p, plain(intl("_Cancel")), "dismiss", x, b.y + 214.0, w - 12.0 - half_width, 44.0, 0, true)
@@ -1055,7 +1089,7 @@ priv fn rate_details(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Int
         p.round(x, y, w, 44.0, 12.0)
     }
     p.fg(1.0)
-    centred(mut p, intl("Refresh Rates"), x, y, w, 44.0, EM, BOLD)
+    centred(mut p, plain(intl("_Refresh Rates")), x, y, w, 44.0, EM, BOLD)
     Draw.restore(p.c)
     sheet_title(mut v, mut p, b, intl("Exchange Rate Details"))
 }
