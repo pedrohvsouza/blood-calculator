@@ -1,0 +1,169 @@
+namespace calc
+
+/// Runs expressions through a private engine and collects every mismatch, so that one wrong case
+/// does not hide the rest.
+priv struct Bench {
+    e: Engine
+    base: i64 = 10
+    wordlen: u64 = 32
+    angle: Angle = .Degrees
+    wrong: str = ""
+}
+
+priv fn bench_new() -> Bench { Bench { e: Engine.new() } }
+
+/// `x` = 2 and `y` = 3, as the upstream suite has them.
+priv fn bench_variables(mut b: Bench, on: bool) needs { Mpc, Intl } {
+    b.e.vars = []
+    if !on { return }
+    let x = b.e.m.int(2)
+    b.e.set_variable("x", x)
+    let y = b.e.m.int(3)
+    b.e.set_variable("y", y)
+}
+
+priv fn bench_case(mut b: Bench, src: str, want: str, err: Err) needs { Mpc, Intl } {
+    let mark = b.e.m.mark()
+    let p = Parse.new(src, b.base, b.wordlen, b.angle)
+    b.e.m.reset_error()
+    let got = "?"
+    let ok = false
+    if p.run(mut b.e) is .Some(x) {
+        let f = Format { style: .Fixed, base: b.base, show_base: p.show_base }
+        got = f.text(mut b.e.m, x)
+        ok = err == Err.None && got == want
+    } else {
+        got = "error ${err_name(p.err)} ${p.err_text}"
+        ok = p.err == err
+    }
+    b.e.m.release(mark)
+    if !ok { b.wrong.push("\n  $src -> $got, expected $want ${err_name(err)}") }
+}
+
+priv fn bench_finish(mut b: Bench) -> str needs { Mpc, Intl } {
+    b.e.close()
+    b.wrong.clone()
+}
+
+
+test "our own cases" {
+    provide { Mpc, Intl } {
+        let b = bench_new()
+        bench_case(mut b, "1°+2", "3", .None)
+        bench_case(mut b, "100°C in °F", "212", .None)
+        bench_case(mut b, "log 2 (sin(90)+7)", "3", .None)
+        bench_case(mut b, "sin()", "", .Mp)
+        bench_case(mut b, "", "", .Invalid)
+        bench_case(mut b, "(", "", .Invalid)
+        bench_case(mut b, "2^", "", .Invalid)
+        bench_case(mut b, "1/0", "", .Mp)
+        bench_case(mut b, "f(x)=f(x)+1", "", .Invalid)
+        bench_case(mut b, "f(x)=x", "0", .None)
+        bench_case(mut b, "f(x)=f(x)+1", "0", .None)
+        bench_case(mut b, "f(1)", "", .Invalid)
+        bench_case(mut b, "1 EUR in USD", "", .UnknownRate)
+        bench_case(mut b, std.text.repeat("(", 100_000), "", .Invalid)
+        bench_case(mut b, "0${std.text.repeat("+1", 900)}", "900", .None)
+        bench_case(mut b, "${std.text.repeat("−", 900)}1", "1", .None)
+        assert bench_finish(mut b) == ""
+    }
+}
+
+test "an error points at the operand that caused it" {
+    provide { Mpc, Intl } {
+        let e = Engine.new()
+        let p = Parse.new("5+1÷0", 10, 64, .Degrees)
+        assert !(p.run(mut e) is .Some(_))
+        assert p.err_text == "Division by zero is undefined"
+        assert p.err_start == 4
+        assert p.err_end == 5
+        e.close()
+    }
+}
+
+test "equals again repeats the last operation" {
+    provide { Mpc, Intl } {
+        let e = Engine.new()
+        let p = Parse.new("2×3+4", 10, 64, .Degrees)
+        assert p.run(mut e) is .Some(_)
+        assert p.repeat_op == "+"
+        assert p.repeat_with is .Some(v) && v.to_i64() == 4
+        e.close()
+    }
+}
+
+priv fn shown(mut f: Format, src: str) -> str needs { Mpc, Intl } {
+    let e = Engine.new()
+    let p = Parse.new(src, 10, 64, .Degrees)
+    let r = p.run(mut e)
+    let out = if r is .Some(x) { f.text(mut e.m, x) } else { "error" }
+    e.close()
+    out
+}
+
+test "number formats" {
+    provide { Mpc, Intl } {
+        let f = Format {}
+        assert shown(mut f, "1÷3") == "0.333333333"
+        assert shown(mut f, "10^15") == "1×10¹⁵"
+        assert shown(mut f, "10^−12") == "1×10⁻¹²"
+        assert shown(mut f, "0") == "0"
+        assert shown(mut f, "√(−4)") == "2i"
+        assert shown(mut f, "3+4i") == "3+4i"
+        assert shown(mut f, "10^1000") == "1×10¹⁰⁰⁰"
+        let g = Format { grouped: true, separator: "," }
+        assert shown(mut g, "1234567.891") == "1,234,567.891"
+        assert shown(mut g, "123") == "123"
+        let s = Format { style: .Scientific }
+        assert shown(mut s, "12345") == "1.2345×10⁴"
+        assert shown(mut s, "9999999999.99") == "1×10¹⁰"
+        let n = Format { style: .Engineering }
+        assert shown(mut n, "12345") == "12.345×10³"
+        assert shown(mut n, "0.012") == "12×10⁻³"
+        let z = Format { style: .Fixed, zeroes: true, places: 3 }
+        assert shown(mut z, "2") == "2.000"
+        let h = Format { base: 16, show_base: 16, grouped: true }
+        assert shown(mut h, "3735928559") == "DEAD BEEF"
+        let l = Format { style: .Fixed }
+        assert shown(mut l, "2^3000") == "0"
+        assert l.error != ""
+    }
+}
+
+test "angles as degrees, minutes and seconds" {
+    provide { Mpc, Intl } {
+        let e = Engine.new()
+        let f = Format { places: 2 }
+        for c in [("12.504166666666667", "12°30′15″"), ("1", "1°0′0″"), ("0.99999999", "1°0′0″")] {
+            let (src, want) = c
+            let p = Parse.new(src, 10, 64, .Degrees)
+            let .Some(x) = p.run(mut e) else {
+                assert false
+                return
+            }
+            assert f.dms(mut e.m, x) == want
+        }
+        e.close()
+    }
+}
+
+test "a kept number comes back exactly" {
+    provide { Mpc } {
+        let m = Mp.new()
+        let third = m.fraction(1, 3)
+        let z = m.neg(third)
+        let k = z.keep()
+        assert m.load(k).equals(z)
+        assert m.load(Kept {}).is_zero()
+        m.close()
+    }
+}
+
+test "factors" {
+    assert factor_u64(360) == [2, 2, 2, 3, 3, 5]
+    assert factor_u64(97) == [97]
+    assert factor_u64(1) == [1]
+    assert factor_u64(18446744073709551557) == [18446744073709551557]
+    assert factor_u64(18446744073709551615) == [3, 5, 17, 257, 641, 65537, 6700417]
+    assert factor_u64(18446743979220271189) == [4294967279, 4294967291]
+}
