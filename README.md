@@ -1,24 +1,40 @@
-# Calculator, in Blood
+# <img src="data/org.blood.Calculator.svg" width="40" alt=""> Calculator, in Blood
 
-GNOME Calculator 50 rewritten in [Blood](https://github.com/anomalyco/blood): the same windows, modes,
-keyboard shortcuts and results, with a fraction of the memory.
+GNOME Calculator 50 rewritten in [Blood](https://github.com/anomalyco/blood) for Wayland: the same
+windows, modes, keyboard shortcuts and results, in 4.5 MB of memory instead of 84.
 
-## Install, build and run
+![The basic and programming modes in the dark theme, and currency conversion in the light one](docs/screenshot.png)
 
-    ./install.sh        # builds it and adds it to the applications menu
-    ./build.sh          # only makes ./calculator
-    ./build.sh test     # engine, editing and settings tests
-    ./calculator        # --help lists the options
+- Basic, advanced, financial, programming, keyboard and conversion modes, with units and currencies.
+- Follows the desktop's light or dark theme, accent colour, high contrast, scale and language.
+- No toolkit: it speaks the Wayland protocol itself and draws with cairo, only when something changes.
+- Works in the terminal too: `calculator --solve="sqrt(2) * 5"`.
 
-It needs a Wayland desktop, Blood 0.0.19 and libraries that every desktop has (cairo, FreeType,
-HarfBuzz, xkbcommon, GLib, fontconfig) besides MPFR and MPC; no GTK, and no `-dev` packages. `curl`
-is used to download exchange rates, only when a currency is first converted and at most as often as
-the preferences say. Translations and the help pages are those of an installed
+It is an independent project, not affiliated with the GNOME Project.
+
+## Install
+
+You need a Linux desktop with Wayland and [Blood](https://github.com/anomalyco/blood) 0.0.19 to build it. Then:
+
+    git clone https://github.com/pedrohvsouza/blood-calculator
+    cd blood-calculator
+    ./install.sh
+
+This installs in `~/.local`, for the current user and without a password, and adds Calculator to the
+applications menu. `--system` installs in `/usr/local` for everyone, `--prefix DIR` elsewhere, and
+`--uninstall` removes it again.
+
+The libraries it uses are in nearly every desktop: cairo, FreeType, HarfBuzz, xkbcommon, GLib, MPFR and
+MPC (on Ubuntu, the last two are `libmpfr6` and `libmpc3`). No `-dev` packages are needed. Fonts are
+found with fontconfig. `curl` downloads the exchange rates, only when a currency is first converted and
+at most as often as the preferences say. Translations and the help pages are those of an installed
 `gnome-calculator`, libadwaita and GTK; without them, the interface is in English.
 
-`install.sh` installs in `~/.local`, for the current user and without a password; `--system` installs
-in `/usr/local` for everyone, `--prefix DIR` elsewhere, and `--uninstall` removes it again. The command
-is `calculator`.
+## Build and test
+
+    ./build.sh          # makes ./calculator
+    ./build.sh test     # engine, editing and settings tests
+    ./calculator --help
 
 ## Measured
 
@@ -35,14 +51,12 @@ rendering (GTK 4.22, libadwaita 1.9):
 "Private memory" is what it has written to itself. The largest mode, programming, takes 7 MB.
 Memory does not grow with use: it is the same after one calculation and after forty.
 
-There is no toolkit: the program speaks the Wayland protocol on its socket, and draws with cairo into
-the window's memory only when something changes.
-
 ## Fidelity
 
-Pictures of every mode, menu and dialog, in light and dark and in English and Portuguese, were
-compared with the original's, those of the main views pixel by pixel. In dark and English, what
-differs in them is the blink of the text cursor and fewer than 500 pixels of smoothing per window.
+In the dark theme, pictures of the modes, menus and dialogs were compared with the original's, those of
+the main views pixel by pixel: what differs in them is the blink of the text cursor and fewer than 500
+pixels per window. The menus and dialogs were also compared in Portuguese. The light theme was only
+checked by eye.
 
 ## Differences
 
