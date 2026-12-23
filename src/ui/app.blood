@@ -15,6 +15,8 @@ pub struct App {
     /// What the command line asks of the first window.
     pub equations: Vec<str> = []
     pub mode: Option<Mode> = .None
+    /// The exchange rates are on their way.
+    pub fetching: bool = false
 }
 
 // ---- files ---------------------------------------------------------------------------------
@@ -35,6 +37,8 @@ priv fn folder(base: std.ffi.CStr) -> str { "${base.to_str() ?? "."}/blood-calcu
 
 pub fn read_data(name: str) -> str needs { Gtk, std.mem.Arena } { read_file("${folder(Gtk.data_dir())}/$name") }
 pub fn write_data(name: str, text: str) needs { Gtk, std.mem.Arena } { write_file(folder(Gtk.data_dir()), name, text) }
+pub fn read_cache(name: str) -> str needs { Gtk, std.mem.Arena } { read_file("${folder(Gtk.cache_dir())}/$name") }
+pub fn write_cache(name: str, text: str) needs { Gtk, std.mem.Arena } { write_file(folder(Gtk.cache_dir()), name, text) }
 pub fn read_settings() -> Settings needs { Gtk, std.mem.Arena } { Settings.parse(read_file("${folder(Gtk.config_dir())}/settings")) }
 pub fn write_settings(s: Settings) needs { Gtk } {
     provide { std.mem.Arena } { write_file(folder(Gtk.config_dir()), "settings", s.text()) }
@@ -131,9 +135,10 @@ priv fn new_window(id: u64) needs { Gtk, Mpc, Intl, std.mem.Arena } {
     a.mode = .None
     std.hot.box_put(id, move a)
     with_window(win, { w =>
-        for line in equations { if line.trim() == "" { w.pad.solve() } else { w.pad.set_text(line) } }
+        for line in equations { if line.trim() == "" { calculate(mut w) } else { w.pad.set_text(line) } }
         if mode is .Some(m) { set_mode(mut w, m, false) }
         Gtk.win_present(w.ui.win)
+        on(Gtk.surface(w.ui.win), c"layout", Gtk.cb_layout().raw(), w.id)
         Then.Nothing
     })
 }

@@ -54,7 +54,7 @@ def plain(name):
         t.set("id", "root")
         del t.attrib["parent"]
         for d in ui.findall("object"):
-            if d.get("class").endswith("Dialog"):
+            if d.get("class").endswith("Dialog") and d is not t:
                 ui.remove(d)
         if css:
             t.insert(0, prop("css-name", css))
@@ -66,7 +66,7 @@ def dialogs(name):
     ui = load(name)
     clean(ui)
     for d in ui.findall("object"):
-        if d.get("class") == "AdwDialog":
+        if d.get("class").endswith("Dialog"):
             holder = ET.Element("interface")
             ident = d.get("id")
             d.set("id", "root")
@@ -99,7 +99,7 @@ def window():
     history = body("history-view", "history")
     history.insert(0, prop("overflow", "hidden"))
     buttons = ET.fromstring(
-        '<object class="AdwBin" id="buttons"><property name="child"><object class="GtkStack" id="panels">'
+        '<object class="AdwBin" id="buttons"><property name="vexpand">false</property><property name="child"><object class="GtkStack" id="panels">'
         '<property name="hhomogeneous">false</property><property name="vhomogeneous">false</property>'
         "</object></property></object>")
     for cls, new in (("HistoryView", history), ("MathDisplay", display), ("MathButtons", buttons)):
@@ -112,6 +112,15 @@ def window():
     box = parents[parents[old]]
     box.remove(parents[old])
     box.set("id", "content")
+    return ui
+
+
+def preferences():
+    """Without the row for a completion list this program does not have."""
+    ui = plain("math-preferences")
+    up = {c: p for p in ui.iter() for c in p}
+    row = next(e for e in ui.iter("object") if e.get("id") == "row_currency_completion")
+    up[up[row]].remove(up[row])
     return ui
 
 
@@ -145,7 +154,7 @@ files = [
     ("converter", text(plain("math-converter"))),
     ("functions", text(plain("math-function-popover"))),
     ("variables", text(plain("math-variable-popover"))),
-    ("preferences", text(plain("math-preferences"))),
+    ("preferences", text(preferences())),
     ("shortcuts", text(load("shortcuts-dialog"))),
     *dialogs("buttons-financial"),
     *dialogs("buttons-programming"),

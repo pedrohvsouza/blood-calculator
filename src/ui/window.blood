@@ -20,7 +20,10 @@ pub struct Win {
     pub panels: Vec<Panel> = []
     pub bits: Bits = Bits {}
     pub pop: Pop = Pop {}
-    pub conv: Option<Conv> = .None
+    pub conv: Conv = Conv {}
+    pub pad_side: ConvPanel = ConvPanel {}
+    /// Solve again once the exchange rates arrive.
+    pub waiting: bool = false
     pub prefs: Prefs = Prefs {}
     pub rows: Vec<Row> = []
     priv last: str = ""
@@ -500,7 +503,7 @@ priv fn act(mut w: Win, name: str, v: u64) -> Then needs { Gtk, Mpc, Intl, std.m
         "clear-history" => clear_rows(mut w)
         "solve" => {
             w.announce = true
-            w.pad.solve()
+            calculate(mut w)
         }
         "factorize" => w.pad.factorize()
         "set-number-mode" => {
@@ -562,7 +565,7 @@ pub fn settings_changed(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
     if std.hot.try_box_take<App>(w.app) is .Some(a) {
         a.set = Settings {
             mode: a.set.mode, base: a.set.base, category: a.set.category.clone(), sources: a.set.sources.clone(),
-            targets: a.set.targets.clone(), width: a.set.width, height: a.set.height, maximized: a.set.maximized,
+            targets: a.set.targets.clone(), fetched: a.set.fetched, width: a.set.width, height: a.set.height, maximized: a.set.maximized,
             ..w.set.clone()
         }
         write_settings(a.set)
@@ -746,7 +749,7 @@ priv fn press(mut w: Win, pressed: u32, held: u32) -> bool needs { Gtk, Mpc, Int
     // `=` solves, unless it is part of a definition being typed.
     if (key == '=' || key == 0xFFBD) && !w.pad.wants_equals() { key = 0xFF8D }
     if key == 0xFF0D || key == 0xFF8D {
-        w.pad.solve()
+        calculate(mut w)
         return true
     }
     if is_point_key(key) {
@@ -949,6 +952,10 @@ pub fn on_destroy(win: u64, id: u64) {
             }
             w.pad.e.close()
             Gtk.free(w.ui.it)
+            if w.bits.sheet != 0 {
+                Gtk.css_drop(Gtk.display(), w.bits.sheet)
+                Gtk.unref(w.bits.sheet)
+            }
         }
     }
 }

@@ -1,10 +1,566 @@
 namespace calc
 
-pub struct Conv { root: u64 }
+// Conversion mode: two amounts, each with its unit, that follow one another.
 
-priv fn convert_act(mut w: Win, name: str, v: u64) -> bool { false }
-priv fn convert_type(mut w: Win, s: str, replace: bool) {}
-priv fn wire_conversion(mut w: Win, b: Builder) {}
-priv fn set_category(mut w: Win, name: str) {}
-priv fn refresh_converter(mut w: Win) {}
-priv fn show_converter(mut w: Win, on: bool) {}
+pub struct Conv {
+    root: u64 = 0
+    box: u64 = 0
+    status: u64 = 0
+    menus: [u64; 2] = [0, 0]
+    /// The drop-downs for the category and for each side's unit.
+    kinds: u64 = 0
+    units: [u64; 2] = [0, 0]
+    views: [u64; 2] = [0, 0]
+    bufs: [u64; 2] = [0, 0]
+    /// Categories in the order listed, as rows of `CATEGORIES`.
+    order: Vec<u64> = []
+    kind: u64 = 0
+    /// Units listed, as rows of `UNITS`.
+    rows: Vec<u64> = []
+    values: [Kept; 2] = [Kept {}, Kept {}]
+    paste: u64 = 0
+}
+
+/// The part of the button panel that depends on the units.
+pub struct ConvPanel {
+    hex: u64 = 0
+    digits: Vec<u64> = []
+    changing: u64 = 0
+}
+
+/// Which side of the conversion: 0 is what is converted from, 1 what it becomes.
+priv const FROM: u64 = 0
+priv const TO: u64 = 1
+
+pub fn wire_conversion(mut w: Win, b: Builder) needs { Gtk, std.mem.Arena } {
+    let digits: Vec<u64> = []
+    let hex = b.get("hex_buttons")
+    for i in 0..15 { digits.push(Gtk.grid_child(hex, (i % 5).to_i32(), 2 - (i / 5).to_i32())) }
+    w.pad_side = ConvPanel { hex, digits, changing: b.get("calc_mutable_button") }
+}
+
+pub fn show_converter(mut w: Win, on: bool) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if w.conv.root == 0 {
+        if !on { return }
+        make_converter(mut w)
+    }
+    Gtk.show(w.conv.root, flag(on))
+    if on { units_changed(w) }
+}
+
+priv fn make_converter(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let b = Builder.new(markup_converter())
+    let views: [u64; 2] = [b.get("from_entry"), b.get("to_entry")]
+    let c = Conv {
+        root: b.get("root"), box: b.get("converter_box"), status: b.get("status_stack"),
+        menus: [b.get("from_context_menu"), b.get("to_context_menu")],
+        kinds: b.get("category_combo"), units: [b.get("from_combo"), b.get("to_combo")],
+        views, bufs: [Gtk.text_buffer(views[0]), Gtk.text_buffer(views[1])],
+    }
+    Gtk.add_class(c.root, c"card")
+    Gtk.add_class(c.root, c"display-container")
+    let titles: Vec<str> = []
+    for i in 0..CATEGORIES.len() {
+        let title = intl(CATEGORIES[i].title)
+        let at: u64 = 0
+        while at < titles.len() && Gtk.collate(cs(titles[at]), cs(title)) <= 0 { at += 1 }
+        titles.insert(at, title) ?? {}
+        c.order.insert(at, i) ?? {}
+    }
+    set_model(c.kinds, titles)
+    let id = w.id
+    for side in 0..2 {
+        on(c.units[side], c"notify::selected", Gtk.cb_combo().raw(), id)
+        on(c.views[side], c"notify::has-focus", Gtk.cb_focus().raw(), id)
+        on(c.bufs[side], c"changed", Gtk.cb_converted().raw(), id)
+        on(b.get(if side == 0 { "from_event_controller" } else { "to_event_controller" }), c"key-pressed", Gtk.cb_convert_key().raw(), id)
+        on(b.get(if side == 0 { "from_entry_click_cb" } else { "to_entry_click_cb" }), c"pressed", Gtk.cb_convert_click().raw(), id)
+    }
+    on(c.kinds, c"notify::selected", Gtk.cb_combo().raw(), id)
+    on(b.get("refresh_rates"), c"activate-link", Gtk.cb_link().raw(), id)
+    let group = Gtk.group_new()
+    for name in ["popup", "copy", "paste"] {
+        let a = Gtk.action_new(cs(name), 0)
+        on(a, c"activate", Gtk.cb_convert_menu().raw(), id)
+        Gtk.map_add(group, a)
+        if name == "paste" { c.paste = a }
+        Gtk.unref(a)
+    }
+    Gtk.insert_group(c.root, c"context-menu", group)
+    Gtk.unref(group)
+    Gtk.box_insert_after(w.ui.content, c.root, w.ui.display_box)
+    b.free()
+    w.conv = c
+    set_category(mut w, w.set.category.clone())
+}
+
+priv fn set_model(combo: u64, names: Vec<str>) needs { Gtk, std.mem.Arena } {
+    let model = Gtk.strings_new(0)
+    for n in names { Gtk.strings_append(model, cs(n)) }
+    Gtk.drop_expression(combo, Gtk.property_expression(Gtk.string_type(), 0, c"string"))
+    Gtk.drop_model(combo, model)
+    Gtk.drop_search(combo, flag(names.len() > 10))
+    Gtk.unref(model)
+}
+
+// ---- categories and units ------------------------------------------------------------------
+
+pub fn set_category(mut w: Win, name: str) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let kind = category_named(name) ?? 0
+    for i in 0..w.conv.order.len() { if w.conv.order[i] == kind { Gtk.drop_select(w.conv.kinds, i.to_u32()) } }
+    category_changed(mut w, kind)
+}
+
+priv fn is_currency(w: Win) -> bool { CATEGORIES[w.conv.kind].name == "currency" }
+
+/// The last unit used on one side of the current category.
+priv fn last_unit(w: Win, side: u64) -> Option<u64> {
+    for name in (if side == FROM { w.set.sources } else { w.set.targets }) {
+        if unit_named(name) is .Some(row) && UNITS[row].category == w.conv.kind { return .Some(row) }
+    }
+    .None
+}
+
+priv fn use_unit(mut w: Win, side: u64, row: u64) needs { Gtk } {
+    for i in 0..w.conv.rows.len() { if w.conv.rows[i] == row { Gtk.drop_select(w.conv.units[side], i.to_u32()) } }
+}
+
+priv fn keep_unit(mut w: Win, side: u64) needs { Gtk } {
+    let row = unit_at(w, side)
+    let kind = w.conv.kind
+    let names: Vec<str> = []
+    for n in (if side == FROM { w.set.sources } else { w.set.targets }) {
+        if unit_named(n) is .Some(r) && UNITS[r].category != kind { names.push(n.clone()) }
+    }
+    names.push(UNITS[row].name.clone())
+    if side == FROM { w.set.sources = names } else { w.set.targets = names }
+}
+
+/// The row of `UNITS` chosen on one side.
+priv fn unit_at(w: Win, side: u64) -> u64 needs { Gtk } {
+    let i = Gtk.drop_selected(w.conv.units[side]).to_u64()
+    if i < w.conv.rows.len() { w.conv.rows[i] } else { w.conv.rows[0] }
+}
+
+priv fn category_changed(mut w: Win, kind: u64) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    w.conv.kind = kind
+    w.set.category = CATEGORIES[kind].name.clone()
+    if is_currency(w) { need_rates(mut w, false) }
+    list_units(mut w)
+    show_box(w)
+    recompute(mut w, TO)
+    write_amount(mut w, FROM)
+    units_changed(w)
+}
+
+/// Amounts, or a note in their place while there are no exchange rates.
+priv fn show_box(w: Win) needs { Gtk } {
+    let ready = !is_currency(w) || w.pad.e.rates.len() > 0
+    Gtk.show(w.conv.box, flag(ready))
+    Gtk.show(w.conv.status, flag(!ready))
+}
+
+/// The note, or a spinner while the rates are being downloaded.
+pub fn show_fetching(w: Win, on: bool) needs { Gtk } {
+    if w.conv.root == 0 { return }
+    let note = Gtk.first_child(w.conv.status)
+    Gtk.stack_show(w.conv.status, if on { Gtk.next_sibling(note) } else { note })
+}
+
+priv fn list_units(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let names: Vec<str> = []
+    let rows: Vec<u64> = []
+    let currency = is_currency(w)
+    for i in 0..UNITS.len() {
+        if UNITS[i].category != w.conv.kind { continue }
+        let title = intl(UNITS[i].title)
+        let at = rows.len()
+        if currency {
+            title = match w.set.currency {
+                .Name => title
+                .Code => UNITS[i].name.clone()
+                .Both => "${UNITS[i].name} ($title)"
+            }
+            // Favorites first, and by code when codes are shown.
+            let liked = is_favorite(w, i)
+            at = 0
+            while at < rows.len() && !comes_before(w, i, liked, rows[at]) { at += 1 }
+        }
+        names.insert(at, title) ?? {}
+        rows.insert(at, i) ?? {}
+    }
+    w.conv.rows = rows
+    for side in 0..2 {
+        set_model(w.conv.units[side], names)
+        if last_unit(w, side) is .Some(row) { use_unit(mut w, side, row) }
+        keep_unit(mut w, side)
+    }
+}
+
+priv fn is_favorite(w: Win, row: u64) -> bool {
+    for f in w.set.favorites { if f == UNITS[row].name { return true } }
+    false
+}
+
+priv fn comes_before(w: Win, row: u64, liked: bool, other: u64) -> bool {
+    let rival = is_favorite(w, other)
+    if liked != rival { return liked }
+    w.set.currency != CurrencyStyle.Name && UNITS[row].name < UNITS[other].name
+}
+
+@c_fn("calc_on_combo")
+pub fn on_combo(combo: u64, what: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            if combo == w.conv.kinds {
+                let i = Gtk.drop_selected(combo).to_u64()
+                if i < w.conv.order.len() { category_changed(mut w, w.conv.order[i]) }
+            } else {
+                // The amount beside the unit changed adapts; the other one stays.
+                let side = if combo == w.conv.units[0] { FROM } else { TO }
+                keep_unit(mut w, side)
+                recompute(mut w, side)
+                units_changed(w)
+            }
+            Then.Nothing
+        })
+    }
+}
+
+priv fn swap(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let from = unit_at(w, FROM)
+    let to = unit_at(w, TO)
+    use_unit(mut w, FROM, to)
+    use_unit(mut w, TO, from)
+    keep_unit(mut w, FROM)
+    keep_unit(mut w, TO)
+    recompute(mut w, TO)
+    write_amount(mut w, FROM)
+    units_changed(w)
+}
+
+/// The side being typed in: the first unless the second has the focus.
+priv fn active_side(w: Win) -> u64 needs { Gtk } { if Gtk.has_focus(w.conv.views[1]) != 0 { TO } else { FROM } }
+
+/// Offer the buttons that suit the units: hexadecimal digits, ° ′ ″, π, a sign, or rate details.
+priv fn units_changed(w: Win) needs { Gtk } {
+    if w.pad_side.hex == 0 || w.conv.root == 0 { return }
+    let unit = UNITS[unit_at(w, active_side(w))].name
+    let kind = CATEGORIES[w.conv.kind].name
+    let bases = kind == "numberbase"
+    Gtk.show(w.pad_side.hex, flag(bases))
+    if bases {
+        let base = std.text.parse_u64(unit) ?? 10
+        for i in 0..w.pad_side.digits.len() { Gtk.sensitive(w.pad_side.digits[i], flag(i + 1 < base)) }
+    }
+    let page: u64 = if kind == "angle" && (unit == "degree" || unit == "dms") {
+        0
+    } else if kind == "angle" && unit == "radian" {
+        1
+    } else if kind == "temperature" || bases {
+        2
+    } else if kind == "currency" {
+        3
+    } else {
+        4
+    }
+    let child = Gtk.first_child(w.pad_side.changing)
+    for _ in 0..page { child = Gtk.next_sibling(child) }
+    if child != 0 { Gtk.stack_show(w.pad_side.changing, child) }
+}
+
+// ---- amounts -------------------------------------------------------------------------------
+
+/// Work out one side's amount from the other's, and show it.
+priv fn recompute(mut w: Win, side: u64) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let mark = w.pad.e.m.mark()
+    let k = w.conv.values[1 - side].clone()
+    let x = w.pad.e.m.load(k)
+    let from = unit_at(w, 1 - side)
+    let to = unit_at(w, side)
+    let done = w.pad.e.convert(x, from, to)
+    w.conv.values[side] = if done is .Done(z) { z.keep() } else { Kept {} }
+    w.pad.e.m.release(mark)
+    write_amount(mut w, side)
+}
+
+/// Show one side's amount, plainly while it is being edited and in the display's format if not.
+priv fn write_amount(mut w: Win, side: u64) needs { Gtk, Mpc, std.mem.Arena } {
+    let editing = Gtk.has_focus(w.conv.views[side]) != 0
+    let mark = w.pad.e.m.mark()
+    let k = w.conv.values[side].clone()
+    let x = w.pad.e.m.load(k)
+    let unit = UNITS[unit_at(w, side)].name.clone()
+    let f = w.pad.f.clone()
+    if editing {
+        f.style = .Fixed
+        f.grouped = false
+        f.zeroes = false
+    }
+    let s = if unit == "dms" && !(editing && x.is_zero()) {
+        f.dms(mut w.pad.e.m, x)
+    } else {
+        if CATEGORIES[w.conv.kind].name == "numberbase" {
+            f.base = (std.text.parse_u64(unit) ?? 10).to_i64()
+            f.show_base = f.base
+        }
+        f.text(mut w.pad.e.m, x)
+    }
+    w.pad.e.m.release(mark)
+    Gtk.buf_set(w.conv.bufs[side], cs(s), -1)
+}
+
+/// The amount written on one side, if it is one.
+priv fn read_amount(mut w: Win, side: u64) -> Option<Num> needs { Gtk, Mpc } {
+    let s = buffer_text(w.ui, w.conv.bufs[side]).trim().replace(w.pad.f.radix, ".")
+    let base: i64 = if CATEGORIES[w.conv.kind].name == "numberbase" { (std.text.parse_u64(UNITS[unit_at(w, side)].name) ?? 10).to_i64() } else { 10 }
+    if !s.ends_with("π") { return w.pad.e.m.parse(s, base) }
+    let head = s[0..s.len() - "π".len()].clone()
+    if head == "" { return .Some(w.pad.e.m.pi()) }
+    if head == "−" || head == "-" { head = "−1" }
+    let .Some(n) = w.pad.e.m.parse(head, base) else { return .None }
+    .Some(w.pad.e.m.mul(w.pad.e.m.pi(), n))
+}
+
+/// One side was edited: bring the other along.
+priv fn amount_typed(mut w: Win, side: u64) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let mark = w.pad.e.m.mark()
+    let x = read_amount(mut w, side)
+    let valid = x is .Some(_)
+    w.conv.values[side] = if x is .Some(v) { v.keep() } else { Kept {} }
+    w.pad.e.m.release(mark)
+    recompute(mut w, 1 - side)
+    if !valid { Gtk.buf_set(w.conv.bufs[1 - side], cs(intl("Error")), -1) }
+}
+
+@c_fn("calc_on_converted")
+pub fn on_converted(buf: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            amount_typed(mut w, if buf == w.conv.bufs[0] { FROM } else { TO })
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+@c_fn("calc_on_focus")
+pub fn on_focus(view: u64, what: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            focus_changed(mut w, if view == w.conv.views[0] { FROM } else { TO })
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+priv fn focus_changed(mut w: Win, side: u64) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if Gtk.has_focus(w.conv.views[side]) == 0 {
+        // Leaving something unreadable behind turns both sides back into numbers.
+        let mark = w.pad.e.m.mark()
+        let bad = read_amount(mut w, side) is .None
+        w.pad.e.m.release(mark)
+        if bad { recompute(mut w, 1 - side) }
+    }
+    write_amount(mut w, side)
+    units_changed(w)
+}
+
+/// The side the buttons act on, which gets the focus.
+priv fn claim_side(mut w: Win) -> u64 needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let side = active_side(w)
+    if side == FROM && Gtk.has_focus(w.conv.views[0]) == 0 {
+        let _ = Gtk.grab_focus(w.conv.views[0])
+        focus_changed(mut w, FROM)
+    }
+    side
+}
+
+/// Type `s`; with `replace`, over a lone zero.
+pub fn convert_type(mut w: Win, s: str, replace: bool) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if is_currency(w) && w.pad.e.rates.is_empty() { return }
+    let side = claim_side(mut w)
+    let buf = w.conv.bufs[side]
+    if replace && buffer_text(w.ui, buf) == "0" {
+        Gtk.buf_iter_mark(buf, w.ui.it, Gtk.buf_insert_mark(buf))
+        if Gtk.iter_at_end(w.ui.it) != 0 { Gtk.buf_set(buf, c"", -1) }
+    }
+    let _ = Gtk.buf_drop_selection(buf, 1, 1)
+    Gtk.buf_type(buf, cs(s), -1)
+    amount_typed(mut w, side)
+}
+
+priv fn clear_amount(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let side = active_side(w)
+    w.conv.values[side] = Kept {}
+    write_amount(mut w, side)
+    recompute(mut w, 1 - side)
+}
+
+/// A button of the conversion panel. `false` for an action that is not about converting.
+pub fn convert_act(mut w: Win, name: str, v: u64) -> bool needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    match name {
+        "insert-general" => convert_type(mut w, string_of(v), true)
+        "insert-digit" => convert_type(mut w, hex_digit(Gtk.variant_get_i32(v).to_i64()), true)
+        "insert-numeric-point" => {
+            let s = w.pad.f.radix.clone()
+            convert_type(mut w, s, false)
+        }
+        "insert-dms" => {
+            let side = claim_side(mut w)
+            let text = buffer_text(w.ui, w.conv.bufs[side])
+            for mark in ["°", "′", "″"] {
+                if !text.contains(mark) {
+                    convert_type(mut w, mark, false)
+                    break
+                }
+            }
+        }
+        "change-sign" => {
+            let side = claim_side(mut w)
+            let s = buffer_text(w.ui, w.conv.bufs[side])
+            let new = if s == "0" {
+                "−"
+            } else if s.starts_with("−") {
+                s["−".len()..].clone()
+            } else if s.starts_with("-") {
+                s[1..].clone()
+            } else {
+                "−$s"
+            }
+            Gtk.buf_set(w.conv.bufs[side], cs(new), -1)
+            amount_typed(mut w, side)
+        }
+        "clear" => clear_amount(mut w)
+        "swap-units" => swap(mut w)
+        "backspace" => {
+            let side = claim_side(mut w)
+            let buf = w.conv.bufs[side]
+            if Gtk.buf_has_selection(buf) != 0 {
+                let _ = Gtk.buf_drop_selection(buf, 1, 1)
+            } else {
+                Gtk.buf_iter_mark(buf, w.ui.it, Gtk.buf_insert_mark(buf))
+                let _ = Gtk.buf_backspace(buf, w.ui.it, 1, 1)
+            }
+            amount_typed(mut w, side)
+        }
+        "rate-details" => if w.pad.e.rates.len() > 0 { rate_details(w, unit_at(w, FROM), unit_at(w, TO)) }
+        _ => return false
+    }
+    true
+}
+
+/// Follow a change of number format or of exchange rates.
+pub fn refresh_converter(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if w.conv.root == 0 { return }
+    if is_currency(w) {
+        list_units(mut w)
+        show_box(w)
+        recompute(mut w, TO)
+    }
+    for side in 0..2 { if Gtk.has_focus(w.conv.views[side]) == 0 { write_amount(mut w, side) } }
+}
+
+// ---- keyboard and menu ---------------------------------------------------------------------
+
+@c_fn("calc_on_convert_key")
+pub fn on_convert_key(controller: u64, key: u32, code: u32, state: u32, id: u64) -> i32 {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        let used = false
+        with_window(id, { w =>
+            used = convert_press(mut w, key, state & (CTRL | ALT))
+            Then.Nothing
+        })
+        flag(used)
+    }
+}
+
+priv fn convert_press(mut w: Win, pressed: u32, held: u32) -> bool needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if (pressed == 0xFF1B && held == 0) || (pressed == 0xFFFF && held & CTRL != 0) {
+        clear_amount(mut w)
+        return true
+    }
+    let pad = keypad_digit(pressed)
+    let key = if pad != 0 { pad } else { pressed }
+    if key == 0xFF0D || key == 0xFF8D { return true }
+    if is_point_key(key) {
+        let s = w.pad.f.radix.clone()
+        convert_type(mut w, s, false)
+        return true
+    }
+    let s = ""
+    if held == 0 {
+        let c = Gtk.key_to_char(key)
+        let d = digit_of(c)
+        let most: i64 = if CATEGORIES[w.conv.kind].name == "numberbase" { 16 } else { 10 }
+        if d >= 0 && d < most && c < 128 {
+            s = hex_digit(d)
+        } else {
+            s = match c {
+                '-' => "−"
+                '\'' => "′"
+                '"' => "″"
+                _ => ""
+            }
+        }
+    } else if held == CTRL {
+        if key == 'p' { s = "π" }
+        if key == 'o' || key == '\'' {
+            convert_type(mut w, "°", false)
+            return true
+        }
+    }
+    if s == "" { return false }
+    convert_type(mut w, s, true)
+    true
+}
+
+@c_fn("calc_on_convert_click")
+pub fn on_convert_click(gesture: u64, n: i32, x: f64, y: f64, id: u64) {
+    provide { Gtk } {
+        // The right button opens the menu.
+        if Gtk.gesture_button(gesture) != 3 { return }
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            let side = if Gtk.controller_widget(gesture) == w.conv.views[0] { FROM } else { TO }
+            open_menu(w, side, .Some((x.to_i64(), y.to_i64())))
+            // 1 is GTK_EVENT_SEQUENCE_CLAIMED.
+            let _ = Gtk.gesture_claim(gesture, 1)
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+priv fn open_menu(w: Win, side: u64, at: Option<(i64, i64)>) needs { Gtk } {
+    let clip = Gtk.clipboard(Gtk.display())
+    // 64 is G_TYPE_STRING.
+    Gtk.action_enable(w.conv.paste, Gtk.formats_contain(Gtk.clip_formats(clip), 64))
+    let buf = w.conv.bufs[side]
+    Gtk.buf_bounds(buf, w.ui.it, w.ui.it + ITER)
+    Gtk.buf_select(buf, w.ui.it, w.ui.it + ITER)
+    if at is .Some(p) {
+        let r = Rect { x: p.0.to_i32(), y: p.1.to_i32(), width: 1, height: 1 }
+        Gtk.popover_at(w.conv.menus[side], mut r)
+    } else {
+        Gtk.popover_point(w.conv.menus[side], 0)
+    }
+    Gtk.popover_up(w.conv.menus[side])
+}
+
+@c_fn("calc_on_convert_menu")
+pub fn on_convert_menu(action: u64, param: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        let name = Gtk.action_name(action).to_str() ?? ""
+        with_window(id, { w =>
+            let side = active_side(w)
+            if name == "popup" {
+                open_menu(w, side, .None)
+            } else if name == "copy" {
+                let s = buffer_text(w.ui, w.conv.bufs[side]).replace(w.pad.f.separator, "")
+                Gtk.clip_set(Gtk.clipboard(Gtk.display()), cs(s))
+            } else {
+                Gtk.buf_set(w.conv.bufs[side], c"", -1)
+                paste(w.id)
+            }
+            Then.Nothing
+        })
+    }
+}

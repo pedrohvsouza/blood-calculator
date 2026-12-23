@@ -13,6 +13,10 @@ pub struct Panel {
 /// The programming panel's moving parts.
 pub struct Bits {
     pub panel: u64 = 0
+    priv root: u64 = 0
+    /// The style sheet that spaces the groups of four bits, and the spacing it asks for.
+    priv sheet: u64 = 0
+    priv gap: i32 = 9
     /// Bit buttons, the least significant first.
     pub bits: Vec<u64> = []
     /// Digit buttons 1 to F.
@@ -66,6 +70,7 @@ pub fn show_panel(mut w: Win) needs { Gtk, Intl, std.mem.Arena } {
     Gtk.stack_show(w.ui.panels, p.root)
     b.free()
     w.panels.push(p)
+    let _ = Gtk.idle_add(Gtk.cb_resized().raw(), w.id)
     if w.inverse { set_inverse(mut w, true) }
     label_units(w)
 }
@@ -120,13 +125,44 @@ priv fn wire_bits(mut w: Win, b: Builder, root: u64) needs { Gtk, std.mem.Arena 
         Gtk.direction(Gtk.grid_child(panel, 16, row), 1)
     }
     w.bits = Bits {
-        panel, bits, digits, base: b.get("calc_base_button"), word: b.get("calc_word_size_button"),
+        panel, root, bits, digits, base: b.get("calc_base_button"), word: b.get("calc_word_size_button"),
         ten: b.get("calc_base_10_exponential_button"), two: b.get("calc_base_2_exponential_button"),
     }
     let narrow = b.get("narrow")
     on(narrow, c"apply", Gtk.cb_bits_narrow().raw(), panel)
     on(narrow, c"unapply", Gtk.cb_bits_wide().raw(), panel)
     bits_wide(panel)
+}
+
+/// The window has a new size, about to reach its widgets.
+@c_fn("calc_on_layout")
+pub fn on_layout(surface: u64, width: i32, height: i32, id: u64) {
+    provide { Gtk } { let _ = Gtk.idle_add(Gtk.cb_resized().raw(), id) }
+}
+
+/// Spread the groups of bits over the width there is.
+@c_fn("calc_on_resized")
+pub fn on_resized(id: u64) -> i32 {
+    provide { Gtk, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            space_bits(mut w)
+            std.hot.box_put(id, move w)
+        }
+        0
+    }
+}
+
+pub fn space_bits(mut w: Win) needs { Gtk, std.mem.Arena } {
+    if w.bits.root == 0 { return }
+    let gap = Gtk.width_of(w.bits.root) / 40
+    if gap == w.bits.gap || gap == 0 { return }
+    w.bits.gap = gap
+    if w.bits.sheet == 0 {
+        w.bits.sheet = Gtk.css_new()
+        // 800 is GTK_STYLE_PROVIDER_PRIORITY_USER.
+        Gtk.css_add(Gtk.display(), w.bits.sheet, 800)
+    }
+    Gtk.css_load(w.bits.sheet, cs(".math-buttons .bit-toggle-separator { margin-right: ${gap}px; }"))
 }
 
 priv fn move_bit(panel: u64, column: i32, row: i32, to_column: i32, to_row: i32) needs { Gtk } {

@@ -1,0 +1,176 @@
+namespace calc
+
+/// One currency's value: how many of it one IMF special drawing right buys.
+pub struct Rate {
+    pub name: str
+    pub value: Kept
+    pub source: Bank
+    /// As the source writes it.
+    pub date: str
+}
+
+@derive(Copy, Eq)
+pub enum Bank { Imf, Un, Ecb, Canada }
+
+/// The files the rates come from, in the order they are trusted, under GNOME's own names.
+pub const RATE_FILES: [str; 4] = ["rms_five.xls", "un-daily.xls", "eurofxref-daily.xml", "fxtwdcad.xml"]
+pub const RATE_URLS: [str; 4] = [
+    "https://exchange-api.gnome.org/imf/rms_five.xls",
+    "https://exchange-api.gnome.org/unt/un-daily.xls",
+    "https://exchange-api.gnome.org/ecb/eurofxref-daily.xml",
+    "https://exchange-api.gnome.org/boc/fxtwdcad.xml",
+]
+
+priv const IMF_NAMES: str = "Euro=EUR;Japanese yen=JPY;U.K. pound=GBP;U.S. dollar=USD;Algerian dinar=DZD;Australian dollar=AUD;Bahrain dinar=BHD;Bangladeshi taka=BDT;Botswana pula=BWP;Brazilian real=BRL;Brunei dollar=BND;Canadian dollar=CAD;Chilean peso=CLP;Chinese yuan=CNY;Colombian peso=COP;Czech koruna=CZK;Danish krone=DKK;Hungarian forint=HUF;Icelandic krona=ISK;Indian rupee=INR;Indonesian rupiah=IDR;Iranian rial=IRR;Israeli New Shekel=ILS;Kazakhstani tenge=KZT;Korean won=KRW;Kuwaiti dinar=KWD;Libyan dinar=LYD;Malaysian ringgit=MYR;Mauritian rupee=MUR;Mexican peso=MXN;Nepalese rupee=NPR;New Zealand dollar=NZD;Norwegian krone=NOK;Omani rial=OMR;Pakistani rupee=PKR;Peruvian sol=PEN;Philippine peso=PHP;Polish zloty=PLN;Qatari riyal=QAR;Russian ruble=RUB;Saudi Arabian riyal=SAR;Singapore dollar=SGD;South African rand=ZAR;Sri Lankan rupee=LKR;Swedish krona=SEK;Swiss franc=CHF;Thai baht=THB;Trinidadian dollar=TTD;Tunisian dinar=TND;U.A.E. dirham=AED;Uruguayan peso=UYU"
+
+pub fn Engine.rate_of(e: Engine, name: str) -> Option<u64> {
+    for i in 0..e.rates.len() { if e.rates[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Take the rates out of the four files' contents; `""` for one that is missing. The first source
+/// to know a currency wins, and each later one is scaled through its own base currency.
+pub fn Engine.load_rates(mut e: Engine, files: Vec<str>) needs { Mpc } {
+    e.rates = []
+    load_imf(mut e, files[0])
+    load_un(mut e, files[1])
+    load_ecb(mut e, files[2])
+    load_canada(mut e, files[3])
+    e.m.reset_error()
+}
+
+/// Record `scale × value`, or `scale ÷ value`, unless the currency is unknown or has a rate.
+priv fn add_rate(mut e: Engine, name: str, base: str, value: str, over: bool, source: Bank, date: str) needs { Mpc } {
+    if e.rate_of(name) is .Some(_) || !known_currency(name) { return }
+    let mark = e.m.mark()
+    let scale = e.m.int(1)
+    if base != "" {
+        let .Some(i) = e.rate_of(base) else { return }
+        let k = e.rates[i].value.clone()
+        scale = e.m.load(k)
+    }
+    if e.m.parse(value.trim(), 10) is .Some(x) && !x.is_zero() && !x.is_negative() {
+        let z = if over { e.m.div(scale, x) } else { e.m.mul(scale, x) }
+        e.rates.push(Rate { name: name.clone(), value: z.keep(), source, date: date.clone() })
+    }
+    e.m.release(mark)
+}
+
+priv fn known_currency(name: str) -> bool {
+    for u in UNITS { if u.from == "" && u.name == name { return true } }
+    false
+}
+
+/// Tab-separated, between the first blank line and the next: a currency's name, then its value in
+/// SDR over the last days, newest first.
+priv fn load_imf(mut e: Engine, text: str) needs { Mpc } {
+    let inside = false
+    let heads: Vec<str> = []
+    for line in text.lines() {
+        let row = line.trim()
+        if row == "" {
+            if inside { return }
+            inside = true
+            continue
+        }
+        if !inside { continue }
+        let cells: Vec<str> = []
+        for c in line.split("\t") { cells.push(c.trim().clone()) }
+        if heads.is_empty() || cells[0] == "Currency" {
+            heads = cells
+            continue
+        }
+        for i in 1..cells.len() {
+            if cells[i] == "" { continue }
+            let code = imf_code(cells[0])
+            add_rate(mut e, code, "", cells[i], true, .Imf, if i < heads.len() { heads[i].clone() } else { "" })
+            break
+        }
+    }
+}
+
+priv fn imf_code(name: str) -> str {
+    for pair in IMF_NAMES.split(";") {
+        let at = pair.find("=") ?? 0
+        if pair[0..at] == name { return pair[at + 1..].clone() }
+    }
+    ""
+}
+
+/// Tab-separated after a blank line: country, currency, code, date, units per US dollar.
+priv fn load_un(mut e: Engine, text: str) needs { Mpc } {
+    let inside = false
+    for line in text.lines() {
+        if line.trim() == "" {
+            if inside { return }
+            inside = true
+            continue
+        }
+        if !inside { continue }
+        let cells: Vec<str> = []
+        for c in line.split("\t") { cells.push(c.trim().clone()) }
+        if cells.len() > 4 { add_rate(mut e, cells[2], "USD", cells[4], false, .Un, cells[3]) }
+    }
+}
+
+/// `text` between `before` and the next `after`, looking from `at`; with where it ends.
+priv fn between(text: str, at: u64, before: str, after: str) -> Option<(str, u64)> {
+    let a = text[at..].find(before) catch { _ => return .None }
+    let from = at + a + before.len()
+    let n = text[from..].find(after) catch { _ => return .None }
+    .Some((text[from..from + n].clone(), from + n))
+}
+
+/// `<Cube currency='USD' rate='1.05'/>`: units per euro.
+priv fn load_ecb(mut e: Engine, text: str) needs { Mpc } {
+    let xml = text.replace("\"", "'")
+    let date = ""
+    if between(xml, 0, "time='", "'") is .Some(t) { date = t.0.clone() }
+    let at: u64 = 0
+    loop {
+        let .Some(name) = between(xml, at, "currency='", "'") else { break }
+        let .Some(rate) = between(xml, name.1, "rate='", "'") else { break }
+        add_rate(mut e, name.0, "EUR", rate.0, false, .Ecb, date)
+        at = rate.1
+    }
+    // Pegged, or replaced by the euro.
+    add_rate(mut e, "RSD", "EUR", "0.0085", true, .Ecb, date)
+    add_rate(mut e, "EEK", "EUR", "0.06391", true, .Ecb, date)
+    add_rate(mut e, "CFA", "EUR", "0.00152449", true, .Ecb, date)
+}
+
+/// The last `<o d="date"><v s="FXTWDCAD">Canadian dollars per Taiwanese dollar</v></o>`.
+priv fn load_canada(mut e: Engine, text: str) needs { Mpc } {
+    let at: u64 = 0
+    let date = ""
+    let value = ""
+    loop {
+        let .Some(day) = between(text, at, "<o d=\"", "\"") else { break }
+        let .Some(v) = between(text, day.1, "<v s=\"FXTWDCAD\">", "<") else { break }
+        date = day.0.clone()
+        value = v.0.clone()
+        at = v.1
+    }
+    if value != "" { add_rate(mut e, "TWD", "CAD", value, true, .Canada, date) }
+}
+
+/// Year, month and day of a rate's date, in whichever way its source writes it.
+pub fn Rate.day(r: Rate) -> Option<(i64, i64, i64)> {
+    let cells = r.date.replace(",", "").replace("-", " ").split(" ")
+    if cells.len() != 3 { return .None }
+    let (y, m, d) = match r.source {
+        .Imf => (2u64, month_of(cells[0]), 1u64)
+        .Un => (2u64, month_of(cells[1]), 0u64)
+        _ => (0u64, std.text.parse_u64(cells[1]) ?? 0, 2u64)
+    }
+    let year = std.text.parse_u64(cells[y]) ?? 0
+    let day = std.text.parse_u64(cells[d]) ?? 0
+    if year == 0 || m == 0 || day == 0 { return .None }
+    .Some((year.to_i64(), m.to_i64(), day.to_i64()))
+}
+
+priv fn month_of(name: str) -> u64 {
+    if name.len() < 3 { return 0 }
+    let at = "JanFebMarAprMayJunJulAugSepOctNovDec".find(name[0..3]) catch { _ => return 0 }
+    at / 3 + 1
+}

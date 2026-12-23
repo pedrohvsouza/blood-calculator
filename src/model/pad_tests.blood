@@ -225,3 +225,30 @@ test "settings, variables and functions survive a round trip" {
         g.close()
     }
 }
+
+test "exchange rates from the four banks" {
+    provide { Mpc, Intl } {
+        let imf = "SDRs per Currency unit\nlast five days\n\nCurrency\tDecember 21, 2026\tDecember 18, 2026\nEuro\t0.8\t0.9\nU.S. dollar\t\t0.75\nCanadian dollar\t0.5\t\n\nCurrency units per SDR\nEuro\t9\t9\n"
+        let un = "head\r\n\r\nAfghanistan  \tAfghani \tAFN\t15 Dec 2026\t60\r\nx\ty\tEUR\t15 Dec 2026\t7\r\n"
+        let ecb = "<Cube><Cube time='2026-12-21'><Cube currency='JPY' rate='160'/><Cube currency='USD' rate='9'/></Cube></Cube>"
+        let twd = "<observations>\n<o d=\"2026-12-21\"><v s=\"FXTWDCAD\">0.05</v></o>\n</observations>"
+        let e = Engine.new()
+        e.load_rates([imf, un, ecb, twd])
+        let f = Format {}
+        for (src, want) in [("1 EUR in CAD", "1.6"), ("4 USD in CAD", "6"), ("1 USD in AFN", "60"), ("1 EUR in JPY", "160"), ("1 CAD in TWD", "20")] {
+            let p = Parse.new(src, 10, 64, .Degrees)
+            let x = p.run(mut e)
+            assert x is .Some(_)
+            if x is .Some(v) { assert f.text(mut e.m, v) == want }
+        }
+        for name in ["USD", "AFN", "JPY", "TWD"] {
+            let i = e.rate_of(name) ?? 999
+            assert e.rates[i].day() is .Some(_)
+        }
+        e.load_rates(["", "", "", ""])
+        assert e.rates.is_empty()
+        e.load_rates(["\n\nCurrency\nEuro\t\nU.S. dollar\tabc\n", "\n\t\t\t\t\n", "currency='", "<o d=\""])
+        assert e.rates.is_empty()
+        e.close()
+    }
+}

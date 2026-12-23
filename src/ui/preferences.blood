@@ -1,6 +1,172 @@
 namespace calc
 
-pub struct Prefs {}
+/// The preferences dialog while it is open; `dialog` is 0 when it is not.
+pub struct Prefs {
+    dialog: u64 = 0
+    decimals: u64 = 0
+    zeroes: u64 = 0
+    grouped: u64 = 0
+    angle: u64 = 0
+    word: u64 = 0
+    refresh: u64 = 0
+    currency: u64 = 0
+    /// The favorite currencies' page, and a switch for each row of `UNITS` it lists.
+    page: u64 = 0
+    group: u64 = 0
+    search: u64 = 0
+    found: u64 = 0
+    switches: Vec<u64> = []
+    rows: Vec<u64> = []
+}
 
-priv fn open_preferences(mut w: Win) {}
-priv fn show_preferences(w: Win) {}
+priv const REFRESH: [u64; 3] = [0, 86_400, 604_800]
+priv const WORDS: [u64; 4] = [8, 16, 32, 64]
+
+priv fn choices(row: u64, names: [str]) needs { Gtk, Intl, std.mem.Arena } {
+    let model = Gtk.strings_new(0)
+    for n in names { Gtk.strings_append(model, cs(intl(n))) }
+    Gtk.combo_model(row, model)
+    Gtk.unref(model)
+}
+
+pub fn open_preferences(mut w: Win) needs { Gtk, Intl, std.mem.Arena } {
+    if w.prefs.dialog != 0 { return }
+    let b = Builder.new(markup_preferences())
+    let p = Prefs {
+        dialog: b.get("root"), decimals: b.get("row_decimals"), zeroes: b.get("row_trailing_zeroes"),
+        grouped: b.get("row_thousands_separators"), angle: b.get("row_angle_units"), word: b.get("row_word_size"),
+        refresh: b.get("row_refresh_interval"), currency: b.get("row_currency_display"),
+        page: Gtk.ref_sink(b.get("page_favorite_currencies")), group: b.get("group_favorite_currencies"),
+        search: b.get("search_entry"), found: b.get("search_stack"),
+    }
+    choices(p.angle, ["Radians", "Degrees", "Gradians"])
+    choices(p.word, ["8-bit", "16-bit", "32-bit", "64-bit"])
+    choices(p.refresh, ["Never", "Daily", "Weekly"])
+    choices(p.currency, ["Currency Code", "Currency Name", "Both"])
+    let f = Gtk.cb_pref().raw()
+    on(p.decimals, c"notify::value", f, w.id)
+    for row in [p.zeroes, p.grouped] { on(row, c"notify::active", f, w.id) }
+    for row in [p.angle, p.word, p.refresh, p.currency] { on(row, c"notify::selected", f, w.id) }
+    on(b.get("row_favorite_currencies"), c"activated", Gtk.cb_favorites().raw(), w.id)
+    on(p.search, c"search-changed", Gtk.cb_search().raw(), w.id)
+    on(p.dialog, c"closed", Gtk.cb_pref_gone().raw(), w.id)
+    w.prefs = p
+    show_preferences(w)
+    Gtk.dialog_present(w.prefs.dialog, w.ui.win)
+    b.free()
+}
+
+/// Set the dialog's controls to the current settings.
+pub fn show_preferences(w: Win) needs { Gtk } {
+    let p = w.prefs
+    if p.dialog == 0 { return }
+    Gtk.spin_row_set(p.decimals, w.set.places.to_f64())
+    Gtk.switch_set(p.zeroes, flag(w.set.zeroes))
+    Gtk.switch_set(p.grouped, flag(w.set.grouped))
+    Gtk.combo_select(p.angle, angle_index(w.set.angle).to_u32())
+    for i in 0..4 { if WORDS[i] == w.set.word { Gtk.combo_select(p.word, i.to_u32()) } }
+    for i in 0..3 { if REFRESH[i] == w.set.refresh { Gtk.combo_select(p.refresh, i.to_u32()) } }
+    Gtk.combo_select(p.currency, match w.set.currency {
+        .Code => 0
+        .Name => 1
+        .Both => 2
+    })
+}
+
+/// A control changed: read them all.
+@c_fn("calc_on_pref")
+pub fn on_pref(row: u64, what: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            let p = w.prefs
+            if p.dialog != 0 {
+                w.set.places = (Gtk.spin_row_get(p.decimals) + 0.5).to_u64()
+                w.set.zeroes = Gtk.switch_get(p.zeroes) != 0
+                w.set.grouped = Gtk.switch_get(p.grouped) != 0
+                w.set.angle = angle_at(Gtk.combo_selected(p.angle).to_u64())
+                w.set.word = WORDS[Gtk.combo_selected(p.word).to_u64() % 4]
+                w.set.refresh = REFRESH[Gtk.combo_selected(p.refresh).to_u64() % 3]
+                w.set.currency = match Gtk.combo_selected(p.currency) {
+                    0 => .Code
+                    1 => .Name
+                    _ => .Both
+                }
+                settings_changed(mut w)
+            }
+            Then.Nothing
+        })
+    }
+}
+
+@c_fn("calc_on_pref_gone")
+pub fn on_pref_gone(dialog: u64, id: u64) {
+    provide { Gtk } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            if w.prefs.page != 0 { Gtk.unref(w.prefs.page) }
+            w.prefs = Prefs {}
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+/// Open the list of favorite currencies, making it the first time.
+@c_fn("calc_on_favorites")
+pub fn on_favorites(row: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            if w.prefs.switches.is_empty() {
+                for i in 0..UNITS.len() {
+                    if UNITS[i].from != "" { continue }
+                    let s = Gtk.switch_new()
+                    Gtk.row_markup(s, 0)
+                    Gtk.row_title(s, cs(intl(UNITS[i].title)))
+                    Gtk.row_subtitle(s, cs(UNITS[i].name))
+                    Gtk.switch_set(s, flag(is_favorite(w, i)))
+                    on(s, c"notify::active", Gtk.cb_favorite().raw(), w.id)
+                    Gtk.group_add(w.prefs.group, s)
+                    w.prefs.switches.push(s)
+                    w.prefs.rows.push(i)
+                }
+            }
+            Gtk.push_page(w.prefs.dialog, w.prefs.page)
+            Gtk.editable_set(w.prefs.search, c"")
+            let _ = Gtk.grab_focus(w.prefs.search)
+            Then.Nothing
+        })
+    }
+}
+
+@c_fn("calc_on_favorite")
+pub fn on_favorite(row: u64, what: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            let names: Vec<str> = []
+            for i in 0..w.prefs.switches.len() {
+                if Gtk.switch_get(w.prefs.switches[i]) != 0 { names.push(UNITS[w.prefs.rows[i]].name.clone()) }
+            }
+            w.set.favorites = names
+            settings_changed(mut w)
+            Then.Nothing
+        })
+    }
+}
+
+/// Keep the currencies whose code or name contains what is typed.
+@c_fn("calc_on_search")
+pub fn on_search(entry: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            let s = std.text.lower(Gtk.editable_get(entry).to_str() ?? "")
+            let any = false
+            for i in 0..w.prefs.switches.len() {
+                let u = w.prefs.rows[i]
+                let hit = std.text.lower(UNITS[u].name).contains(s) || std.text.lower(intl(UNITS[u].title)).contains(s)
+                Gtk.show(w.prefs.switches[i], flag(hit))
+                if hit { any = true }
+            }
+            let list = Gtk.first_child(w.prefs.found)
+            Gtk.stack_show(w.prefs.found, if any || w.prefs.switches.is_empty() { list } else { Gtk.next_sibling(list) })
+            Then.Nothing
+        })
+    }
+}

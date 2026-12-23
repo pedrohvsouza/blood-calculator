@@ -18,6 +18,15 @@ pub extern service Gtk {
     fn textdomain(domain: std.ffi.CStr) -> std.ffi.CStr = "textdomain";
     fn config_dir() -> std.ffi.CStr = "g_get_user_config_dir";
     fn data_dir() -> std.ffi.CStr = "g_get_user_data_dir";
+    fn cache_dir() -> std.ffi.CStr = "g_get_user_cache_dir";
+    fn now() -> i64 = "g_get_real_time";
+    fn collate(a: std.ffi.CStr, b: std.ffi.CStr) -> i32 = "g_utf8_collate";
+    fn spawn(argv: u64, flags: u32, err: u64) -> u64 = "g_subprocess_newv";
+    fn spawn_wait(p: u64, cancel: u64, f: u64, data: u64) = "g_subprocess_wait_check_async";
+    fn spawn_ok(p: u64, res: u64, err: u64) -> i32 = "g_subprocess_wait_check_finish";
+    fn date_new(year: i32, month: i32, day: i32, h: i32, m: i32, s: f64) -> u64 = "g_date_time_new_local";
+    fn date_format(d: u64, how: std.ffi.CStr) -> u64 = "g_date_time_format";
+    fn date_unref(d: u64) = "g_date_time_unref";
     fn mkdirs(path: std.ffi.CStr, mode: i32) -> i32 = "g_mkdir_with_parents";
     fn file_get(path: std.ffi.CStr, mut out: u64, len: u64, err: u64) -> i32 = "g_file_get_contents";
     fn file_set(path: std.ffi.CStr, text: std.ffi.CStr, len: i64, err: u64) -> i32 = "g_file_set_contents";
@@ -103,6 +112,7 @@ pub extern service Gtk {
     fn next_sibling(w: u64) -> u64 = "gtk_widget_get_next_sibling";
     fn parent(w: u64) -> u64 = "gtk_widget_get_parent";
     fn ancestor(w: u64, kind: u64) -> u64 = "gtk_widget_get_ancestor";
+    fn surface(w: u64) -> u64 = "gtk_native_get_surface";
     fn width_of(w: u64) -> i32 = "gtk_widget_get_width";
     fn action_target(w: u64, name: std.ffi.CStr) = "gtk_actionable_set_action_name";
     fn action_none(w: u64, name: u64) = "gtk_actionable_set_action_name";
@@ -135,6 +145,7 @@ pub extern service Gtk {
     fn menu_create(b: u64, f: u64, data: u64, destroy: u64) = "gtk_menu_button_set_create_popup_func";
     fn popover_down(p: u64) = "gtk_popover_popdown";
     fn popover_up(p: u64) = "gtk_popover_popup";
+    fn popover_at(p: u64, mut at: Rect) = "gtk_popover_set_pointing_to";
     fn popover_point(p: u64, rect: u64) = "gtk_popover_set_pointing_to";
     fn stack_add(s: u64, c: u64) -> u64 = "gtk_stack_add_child";
     fn stack_show(s: u64, c: u64) = "gtk_stack_set_visible_child";
@@ -199,6 +210,11 @@ pub extern service Gtk {
     fn buf_insert(b: u64, it: u64, s: std.ffi.CStr, len: i32) = "gtk_text_buffer_insert";
     fn buf_delete(b: u64, from: u64, to: u64) = "gtk_text_buffer_delete";
     fn buf_select(b: u64, insert: u64, bound: u64) = "gtk_text_buffer_select_range";
+    fn buf_drop_selection(b: u64, interactive: i32, editable: i32) -> i32 = "gtk_text_buffer_delete_selection";
+    fn buf_has_selection(b: u64) -> i32 = "gtk_text_buffer_get_has_selection";
+    fn buf_backspace(b: u64, it: u64, interactive: i32, editable: i32) -> i32 = "gtk_text_buffer_backspace";
+    fn buf_type(b: u64, s: std.ffi.CStr, len: i32) = "gtk_text_buffer_insert_at_cursor";
+    fn iter_at_end(it: u64) -> i32 = "gtk_text_iter_is_end";
     fn buf_tag(b: u64, tag: u64, from: u64, to: u64) = "gtk_text_buffer_apply_tag";
     fn buf_untag(b: u64, tag: u64, from: u64, to: u64) = "gtk_text_buffer_remove_tag";
     fn buf_tags(b: u64) -> u64 = "gtk_text_buffer_get_tag_table";
@@ -216,12 +232,21 @@ pub extern service Gtk {
     fn clip_set(c: u64, s: std.ffi.CStr) = "gdk_clipboard_set_text";
     fn clip_read(c: u64, cancel: u64, f: u64, data: u64) = "gdk_clipboard_read_text_async";
     fn clip_read_finish(c: u64, res: u64, err: u64) -> u64 = "gdk_clipboard_read_text_finish";
+    fn clip_formats(c: u64) -> u64 = "gdk_clipboard_get_formats";
+    fn formats_contain(f: u64, kind: u64) -> i32 = "gdk_content_formats_contain_gtype";
     fn gesture_button(g: u64) -> u32 = "gtk_gesture_single_get_current_button";
     fn gesture_claim(g: u64, state: u32) -> i32 = "gtk_gesture_set_state";
     fn uri_new(uri: std.ffi.CStr) -> u64 = "gtk_uri_launcher_new";
     fn uri_launch(l: u64, parent: u64, cancel: u64, f: u64, data: u64) = "gtk_uri_launcher_launch";
 
     // libadwaita
+    fn group_title(g: u64, s: std.ffi.CStr) = "adw_preferences_group_set_title";
+    fn group_add(g: u64, row: u64) = "adw_preferences_group_add";
+    fn row_title(r: u64, s: std.ffi.CStr) = "adw_preferences_row_set_title";
+    fn row_markup(r: u64, on: i32) = "adw_preferences_row_set_use_markup";
+    fn row_subtitle(r: u64, s: std.ffi.CStr) = "adw_action_row_set_subtitle";
+    fn switch_new() -> u64 = "adw_switch_row_new";
+    fn push_page(d: u64, page: u64) = "adw_preferences_dialog_push_subpage";
     fn bin_child(b: u64, c: u64) = "adw_bin_set_child";
     fn carousel_page(c: u64, n: u32) -> u64 = "adw_carousel_get_nth_page";
     fn carousel_to(c: u64, page: u64, animate: i32) = "adw_carousel_scroll_to";
@@ -289,7 +314,34 @@ pub extern service Gtk {
     @c_symbol("calc_on_form_edited") priv fn cb_form_edited() -> std.ffi.CFn<fn(u64, u64)>;
     @c_symbol("calc_on_carousel_start") priv fn cb_carousel_start() -> std.ffi.CFn<fn(u64) -> i32>;
     @c_symbol("calc_on_fill_names") priv fn cb_fill_names() -> std.ffi.CFn<fn(u64) -> i32>;
+    @c_symbol("calc_on_combo") priv fn cb_combo() -> std.ffi.CFn<fn(u64, u64, u64)>;
+    @c_symbol("calc_on_focus") priv fn cb_focus() -> std.ffi.CFn<fn(u64, u64, u64)>;
+    @c_symbol("calc_on_converted") priv fn cb_converted() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("calc_on_fetched") priv fn cb_fetched() -> std.ffi.CFn<fn(u64, u64, u64)>;
+    @c_symbol("calc_on_bank_link") priv fn cb_bank_link() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("calc_on_refresh_rates") priv fn cb_refresh_rates() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("calc_on_pref") priv fn cb_pref() -> std.ffi.CFn<fn(u64, u64, u64)>;
+    @c_symbol("calc_on_pref_gone") priv fn cb_pref_gone() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("calc_on_favorites") priv fn cb_favorites() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("calc_on_favorite") priv fn cb_favorite() -> std.ffi.CFn<fn(u64, u64, u64)>;
+    @c_symbol("calc_on_search") priv fn cb_search() -> std.ffi.CFn<fn(u64, u64)>;
+    @c_symbol("calc_on_convert_click") priv fn cb_convert_click() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64)>;
+    @c_symbol("calc_on_convert_key") priv fn cb_convert_key() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>;
+    @c_symbol("calc_on_convert_menu") priv fn cb_convert_menu() -> std.ffi.CFn<fn(u64, u64, u64)>;
+    @c_symbol("calc_on_link") priv fn cb_link() -> std.ffi.CFn<fn(u64, std.ffi.CStr, u64) -> i32>;
+    @c_symbol("calc_on_layout") priv fn cb_layout() -> std.ffi.CFn<fn(u64, i32, i32, u64)>;
+    @c_symbol("calc_on_resized") priv fn cb_resized() -> std.ffi.CFn<fn(u64) -> i32>;
     @c_symbol("calc_on_quit_answer") priv fn cb_quit_answer() -> std.ffi.CFn<fn(u64, std.ffi.CStr, u64)>;
+}
+
+/// GdkRectangle.
+@repr(C)
+@derive(Copy)
+pub struct Rect {
+    pub x: i32
+    pub y: i32
+    pub width: i32
+    pub height: i32
 }
 
 /// `s` for the length of the current callback.

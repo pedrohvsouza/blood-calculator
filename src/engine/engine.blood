@@ -5,7 +5,7 @@ pub struct Engine {
     pub m: Mp
     pub funcs: Vec<Func> = []
     pub vars: Vec<Var> = []
-    pub rates: Vec<Var> = []
+    pub rates: Vec<Rate> = []
     /// Unit names in the user's language; filled the first time a word is looked up.
     pub units: Vec<Unit> = []
     /// `_`, and with it `rand`: defined in the window, not in `--solve`.

@@ -1,12 +1,134 @@
 namespace calc
 
+priv const USAGE: str = "Usage: calc [OPTION…]
+
+  -m, --mode=MODE          Start in given mode (basic, advanced, financial,
+                           programming, keyboard, conversion)
+  -e, --equation=EQUATION  Start with given equation; an empty line solves it
+  -s, --solve=EQUATION     Solve given equation and print the result
+  -v, --version            Show release version
+  -h, --help               Show this help
+"
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let equations: Vec<str> = []
+    let mode: Option<Mode> = .None
+    let problem = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i].clone()
+        let value = ""
+        let joined = false
+        let at = name.find("=") ?? 0
+        if name.starts_with("--") && at > 0 {
+            value = name[at + 1..].clone()
+            name = name[0..at].clone()
+            joined = true
+        }
+        let takes = name == "-m" || name == "--mode" || name == "-e" || name == "--equation" || name == "-s" || name == "--solve"
+        if takes && !joined {
+            i += 1
+            if i >= args.len() {
+                problem = "Missing argument for $name"
+                break
+            }
+            value = args[i].clone()
+        }
+        match name {
+            "-m" | "--mode" => {
+                mode = mode_named(value)
+                if mode is .None { problem = "Unknown mode $value" }
+            }
+            "-e" | "--equation" => for line in value.replace("\\n", "\n").split("\n") { equations.push(line.clone()) }
+            "-s" | "--solve" => {
+                let answer = ""
+                let error = ""
+                provide { Gtk, Mpc, Intl } {
+                    let r = solve_text(value)
+                    answer = r.0
+                    error = r.1
+                }
+                if error != "" {
+                    std.sys.Stdio.write_err_bytes("$error\n")?
+                    return 1
+                }
+                std.sys.Stdio.write_out("$answer\n")?
+                return 0
+            }
+            "-v" | "--version" => {
+                std.sys.Stdio.write_out("calc $VERSION\n")?
+                return 0
+            }
+            "-h" | "--help" => {
+                std.sys.Stdio.write_out(USAGE)?
+                return 0
+            }
+            _ => problem = "Unknown option $name"
+        }
+        i += 1
+    }
+    if problem != "" {
+        std.sys.Stdio.write_err_bytes("$problem\n\n$USAGE")?
+        return 2
+    }
     provide { Gtk, Mpc, Intl } {
-        // 6 is LC_ALL.
-        let _ = Gtk.setlocale(6, c"")
-        let _ = Gtk.bindtextdomain(c"gnome-calculator", c"/usr/share/locale")
-        let _ = Gtk.bind_codeset(c"gnome-calculator", c"UTF-8")
-        let _ = Gtk.textdomain(c"gnome-calculator")
-        run_app([], .None).to_u8()
+        start_locale()
+        run_app(equations, mode).to_u8()
+    }
+}
+
+priv fn start_locale() needs { Gtk } {
+    // 6 is LC_ALL.
+    let _ = Gtk.setlocale(6, c"")
+    let _ = Gtk.bindtextdomain(c"gnome-calculator", c"/usr/share/locale")
+    let _ = Gtk.bind_codeset(c"gnome-calculator", c"UTF-8")
+    let _ = Gtk.textdomain(c"gnome-calculator")
+}
+
+/// `--solve`: one calculation without a window. Returns its result, or what went wrong.
+priv fn solve_text(text: str) -> (str, str) needs { Gtk, Mpc, Intl } {
+    provide { std.mem.Arena } {
+        start_locale()
+        let f = locale_format()
+        let src = text.clone()
+        // A dot between digits is a decimal point even where it separates thousands.
+        if f.separator != "." { src = src.replace(f.separator, "") }
+        src = src.replace(f.radix, ".")
+        let e = Engine.new()
+        e.load_functions(read_data("custom-functions"))
+        let set = read_settings()
+        let p = Parse.new(src, 10, 32, set.angle)
+        let x = p.run(mut e)
+        if x is .None && p.err == Err.UnknownRate {
+            let files: Vec<str> = []
+            for name in RATE_FILES { files.push(read_cache(name)) }
+            e.load_rates(files)
+            p = Parse.new(src, 10, 32, set.angle)
+            x = p.run(mut e)
+        }
+        let answer = ""
+        let error = ""
+        if x is .Some(v) {
+            f.show_base = p.show_base
+            answer = f.text(mut e.m, v)
+            error = if f.error == "" { "" } else { intl(f.error) }
+        } else {
+            error = "Error: ${if p.err == Err.Mp && p.err_text != "" { intl(p.err_text) } else { code_name(p.err) }}"
+        }
+        e.close()
+        (answer, error)
+    }
+}
+
+/// Errors as GNOME Calculator prints them, for the scripts that read them.
+priv fn code_name(e: Err) -> str {
+    match e {
+        .UnknownVariable => "ErrorCode.UNKNOWN_VARIABLE"
+        .UnknownFunction => "ErrorCode.UNKNOWN_FUNCTION"
+        .UnknownConversion => "ErrorCode.UNKNOWN_CONVERSION"
+        .UnknownUnit => "ErrorCode.UNKNOWN_UNIT"
+        .UnknownRate => "ErrorCode.UNKNOWN_RATE"
+        _ => "ErrorCode.INVALID"
     }
 }

@@ -24,7 +24,17 @@ pub struct Settings {
     pub width: i64 = 360
     pub height: i64 = 616
     pub maximized: bool = false
+    /// Seconds between downloads of exchange rates; 0 never downloads.
+    pub refresh: u64 = 604_800
+    /// When they were last downloaded, in seconds since 1970.
+    pub fetched: u64 = 0
+    pub currency: CurrencyStyle = .Name
+    pub favorites: Vec<str> = []
 }
+
+/// How currencies are listed: `EUR`, `Euro` or `EUR (Euro)`.
+@derive(Copy, Eq)
+pub enum CurrencyStyle { Code, Name, Both }
 
 pub fn mode_named(s: str) -> Option<Mode> {
     let all: [Mode; 6] = [.Basic, .Advanced, .Financial, .Programming, .Keyboard, .Conversion]
@@ -96,6 +106,14 @@ pub fn Settings.parse(text: str) -> Settings {
             "window-width" => if n >= 100 && n < 20_000 { s.width = n.to_i64() }
             "window-height" => if n >= 100 && n < 20_000 { s.height = n.to_i64() }
             "window-maximized" => s.maximized = v == "true"
+            "refresh-interval" => s.refresh = std.text.parse_u64(v) ?? s.refresh
+            "rates-fetched" => s.fetched = std.text.parse_u64(v) ?? 0
+            "currency-display" => s.currency = match v {
+                "code" => .Code
+                "both" => .Both
+                _ => .Name
+            }
+            "favorite-currencies" => s.favorites = split_names(v.clone())
             _ => {}
         }
     }
@@ -116,6 +134,13 @@ pub fn Settings.text(s: Settings) -> str {
     out.push("button-mode=${mode_name(s.mode)}\nunit-category=${s.category}\n")
     out.push("source-units=${std.text.join(s.sources, ";")}\ntarget-units=${std.text.join(s.targets, ";")}\n")
     out.push("window-width=${s.width}\nwindow-height=${s.height}\nwindow-maximized=${s.maximized}\n")
+    let listed = match s.currency {
+        .Code => "code"
+        .Name => "name"
+        .Both => "both"
+    }
+    out.push("refresh-interval=${s.refresh}\nrates-fetched=${s.fetched}\n")
+    out.push("currency-display=$listed\nfavorite-currencies=${std.text.join(s.favorites, ";")}\n")
     out
 }
 

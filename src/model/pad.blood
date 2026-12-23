@@ -21,6 +21,8 @@ pub struct Pad {
     pub blame: Option<Span> = .None
     /// Calculations finished since the interface last looked.
     pub done: Vec<Entry> = []
+    /// The last calculation failed for want of an exchange rate.
+    pub no_rate: bool = false
     priv ans: Kept = Kept {}
     /// The answer came from solving, so going back leads to its question.
     priv solved: bool = false
@@ -368,13 +370,13 @@ pub fn Pad.is_unfinished(p: Pad) -> bool {
     s.len() > 0 && (s.len() == from || (s.len() == from + 1 && s[from] == radix(p)))
 }
 
-/// The number the text amounts to without calculating anything.
+/// The number the text amounts to without calculating anything; no text is zero.
 pub fn Pad.number(mut p: Pad) -> Option<Num> needs { Mpc } {
     if p.is_result() {
         let k = p.ans.clone()
         return .Some(p.e.m.load(k))
     }
-    if p.text.is_empty() { return .None }
+    if p.text.is_empty() { return .Some(p.e.m.int(0)) }
     let s = p.equation()
     p.e.m.parse(s, p.f.base)
 }
@@ -479,6 +481,7 @@ pub fn Pad.solve(mut p: Pad) needs { Mpc, Intl } {
         return
     }
     p.mode = .Normal
+    p.no_rate = false
     let (src, map) = source(p)
     let mark = p.e.m.mark()
     let q = Parse.new(src, p.f.base, p.word, p.angle)
@@ -490,6 +493,7 @@ pub fn Pad.solve(mut p: Pad) needs { Mpc, Intl } {
         p.set_number(x, true, q.show_base)
     } else {
         p.status = message(q)
+        p.no_rate = q.err == Err.UnknownRate
         let told = q.err != Err.Invalid && q.err != Err.UnknownConversion
         if told && q.err_end > q.err_start && q.err_end < map.len() {
             let s = widen(p, Span { from: map[q.err_start], to: map[q.err_end] })
@@ -597,10 +601,6 @@ pub fn Pad.toggle_bit(mut p: Pad, bit: u64) needs { Mpc, Intl } {
 
 /// Name the number shown, calculating it first if need be.
 pub fn Pad.store(mut p: Pad, name: str) needs { Mpc, Intl } {
-    if p.is_empty() {
-        p.status = intl("No sane value to store")
-        return
-    }
     let mark = p.e.m.mark()
     let x = p.number()
     if x is .None {
