@@ -13,7 +13,7 @@ pub struct Format {
     /// Longest whole part shown before switching to an exponent.
     pub lead: u64 = 12
     pub radix: str = "."
-    pub separator: str = " "
+    pub separator: str = NARROW_SPACE
     pub group: u64 = 3
     pub grouped: bool = false
     pub zeroes: bool = false
@@ -25,7 +25,11 @@ pub struct Format {
 priv const TOO_LONG: str = "The result is too long to display in fixed format. Try other result formats"
 
 pub fn Format.group_size(f: Format) -> u64 { if f.show_base == 10 { f.group } else { 4 } }
-pub fn Format.group_mark(f: Format) -> str { if f.show_base == 10 { f.separator.clone() } else { " " } }
+pub fn Format.group_mark(f: Format) -> str { if f.show_base == 10 { f.separator.clone() } else { NARROW_SPACE } }
+
+/// What separates groups of digits in bases other than ten: U+202F, a narrow no-break space. An
+/// ordinary space is never one, so that `100 usd` keeps the space typed.
+pub const NARROW_SPACE: str = "\u{202F}"
 
 /// `0` in the current format.
 pub fn Format.zero(f: Format) -> str {

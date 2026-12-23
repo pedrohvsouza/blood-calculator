@@ -248,7 +248,7 @@ priv fn group_mark(p: Pad) -> u32 {
 }
 
 priv fn is_group_mark(p: Pad, c: u32) -> bool {
-    c == ' ' || (p.f.separator != "" && c == std.text.scalar_at(p.f.separator, 0))
+    c == 0x202F || (p.f.separator != "" && c == std.text.scalar_at(p.f.separator, 0))
 }
 
 priv fn is_digit(p: Pad, c: u32) -> bool {
@@ -309,8 +309,7 @@ priv fn regroup(mut p: Pad) {
             if due {
                 p.text[i] = mark[0]
                 after_mark = true
-            } else if in_number || c != ' ' {
-                // A space outside a number was typed on purpose; anything else is a leftover.
+            } else {
                 splice(mut p, i, i + 1, [])
                 continue
             }

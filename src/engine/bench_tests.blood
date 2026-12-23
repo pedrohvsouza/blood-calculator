@@ -123,7 +123,7 @@ test "number formats" {
         let z = Format { style: .Fixed, zeroes: true, places: 3 }
         assert shown(mut z, "2") == "2.000"
         let h = Format { base: 16, show_base: 16, grouped: true }
-        assert shown(mut h, "3735928559") == "DEAD BEEF"
+        assert shown(mut h, "3735928559") == "DEAD\u{202F}BEEF"
         let l = Format { style: .Fixed }
         assert shown(mut l, "2^3000") == "0"
         assert l.error != ""

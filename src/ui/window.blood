@@ -203,8 +203,8 @@ priv fn wire(w: Win, b: Builder) needs { Gtk, std.mem.Arena } {
 priv fn locale_format() -> Format needs { Gtk } {
     // RADIXCHAR and THOUSEP.
     let radix = Gtk.langinfo(0x10000).to_str() ?? "."
-    let mark = Gtk.langinfo(0x10001).to_str() ?? " "
-    Format { radix: if radix == "" { "." } else { radix }, separator: if mark == "" { " " } else { mark } }
+    let mark = Gtk.langinfo(0x10001).to_str() ?? ""
+    Format { radix: if radix == "" { "." } else { radix }, separator: if mark == "" { NARROW_SPACE } else { mark } }
 }
 
 // ---- between the buffer and the model ------------------------------------------------------
@@ -524,7 +524,8 @@ priv fn act(mut w: Win, name: str, v: u64) -> Then needs { Gtk, Mpc, Intl, std.m
             w.set.word = std.text.parse_u64(string_of(v)) ?? 64
             settings_changed(mut w)
         }
-        "toggle-bit" => w.pad.toggle_bit(Gtk.variant_get_i32(v).to_u64())
+        // The buttons number the bits from the left.
+        "toggle-bit" => w.pad.toggle_bit(63 - Gtk.variant_get_i32(v).to_u64())
         "insert-character" => ask_character(w)
         "launch-finc-dialog" => ask_financial(w, string_of(v))
         "currency-conversion" => {

@@ -99,7 +99,6 @@ priv fn set_model(combo: u64, names: Vec<str>) needs { Gtk, std.mem.Arena } {
     for n in names { Gtk.strings_append(model, cs(n)) }
     Gtk.drop_expression(combo, Gtk.property_expression(Gtk.string_type(), 0, c"string"))
     Gtk.drop_model(combo, model)
-    Gtk.drop_search(combo, flag(names.len() > 10))
     Gtk.unref(model)
 }
 
@@ -181,10 +180,14 @@ priv fn list_units(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
                 .Code => UNITS[i].name.clone()
                 .Both => "${UNITS[i].name} ($title)"
             }
-            // Favorites first, and by code when codes are shown.
+            // Favorites first; by name when only names are shown, else by code.
             let liked = is_favorite(w, i)
+            let end = at
             at = 0
-            while at < rows.len() && !comes_before(w, i, liked, rows[at]) { at += 1 }
+            while at < end {
+                let mid = (at + end) / 2
+                if comes_before(w, i, liked, title, rows[mid], names[mid]) { end = mid } else { at = mid + 1 }
+            }
         }
         names.insert(at, title) ?? {}
         rows.insert(at, i) ?? {}
@@ -192,6 +195,7 @@ priv fn list_units(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
     w.conv.rows = rows
     for side in 0..2 {
         set_model(w.conv.units[side], names)
+        Gtk.drop_search(w.conv.units[side], flag(names.len() > 10))
         if last_unit(w, side) is .Some(row) { use_unit(mut w, side, row) }
         keep_unit(mut w, side)
     }
@@ -202,10 +206,11 @@ priv fn is_favorite(w: Win, row: u64) -> bool {
     false
 }
 
-priv fn comes_before(w: Win, row: u64, liked: bool, other: u64) -> bool {
+priv fn comes_before(w: Win, row: u64, liked: bool, title: str, other: u64, rival_title: str) -> bool needs { Gtk, std.mem.Arena } {
     let rival = is_favorite(w, other)
     if liked != rival { return liked }
-    w.set.currency != CurrencyStyle.Name && UNITS[row].name < UNITS[other].name
+    if w.set.currency == CurrencyStyle.Name { return Gtk.collate(cs(title), cs(rival_title)) < 0 }
+    UNITS[row].name < UNITS[other].name
 }
 
 @c_fn("calc_on_combo")
