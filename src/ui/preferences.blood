@@ -109,14 +109,32 @@ pub fn on_pref_gone(dialog: u64, id: u64) {
     }
 }
 
+/// The rows of `UNITS` that are currencies, in the alphabetical order of the user's language.
+priv fn currencies_by_name() -> Vec<u64> needs { Gtk, Intl, std.mem.Arena } {
+    let rows: Vec<u64> = []
+    let names: Vec<str> = []
+    for i in 0..UNITS.len() {
+        if UNITS[i].from != "" { continue }
+        let name = intl(UNITS[i].title)
+        let at: u64 = 0
+        let end = rows.len()
+        while at < end {
+            let mid = (at + end) / 2
+            if Gtk.collate(cs(name), cs(names[mid])) < 0 { end = mid } else { at = mid + 1 }
+        }
+        names.insert(at, name) ?? {}
+        rows.insert(at, i) ?? {}
+    }
+    rows
+}
+
 /// Open the list of favorite currencies, making it the first time.
 @c_fn("calc_on_favorites")
 pub fn on_favorites(row: u64, id: u64) {
     provide { Gtk, Mpc, Intl, std.mem.Arena } {
         with_window(id, { w =>
             if w.prefs.switches.is_empty() {
-                for i in 0..UNITS.len() {
-                    if UNITS[i].from != "" { continue }
+                for i in currencies_by_name() {
                     let s = Gtk.switch_new()
                     Gtk.row_markup(s, 0)
                     Gtk.row_title(s, cs(intl(UNITS[i].title)))

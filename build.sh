@@ -10,7 +10,7 @@ for lib in gtk-4:1 adwaita-1:0 pango-1.0:0 gio-2.0:0 gobject-2.0:0 glib-2.0:0 mp
     name="lib${lib%%:*}.so"
     path=$(/sbin/ldconfig -p | awk -v so="$name.${lib##*:}" '$1 == so && /x86-64|AArch64/ { print $NF; exit }')
     [ -n "$path" ] || { echo "missing $name.${lib##*:}: install the runtime library" >&2; exit 1; }
-    ln -sf "$path" "$links/$name"
+    [ "$(readlink "$links/$name")" = "$path" ] || ln -sf "$path" "$links/$name"
 done
 export LIBRARY_PATH="$links${LIBRARY_PATH:+:$LIBRARY_PATH}"
 case "${1:-build}" in
