@@ -52,6 +52,10 @@ refresh() {
     if [ -f "$icons/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null; then
         $as gtk-update-icon-cache -q -t -f "$icons" || true
     fi
+    # KDE's panel and menu only know the icon folders there were when they started, until told to look again.
+    if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-send >/dev/null; then
+        dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 || true
+    fi
 }
 
 if [ -n "$remove" ]; then
