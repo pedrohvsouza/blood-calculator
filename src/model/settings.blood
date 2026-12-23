@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 @derive(Copy, Eq)
 pub enum Mode { Basic, Advanced, Financial, Programming, Keyboard, Conversion }

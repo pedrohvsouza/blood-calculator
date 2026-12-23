@@ -3,20 +3,22 @@
 GNOME Calculator 50 rewritten in [Blood](https://github.com/anomalyco/blood): the same windows, modes,
 keyboard shortcuts and results, with a fraction of the memory.
 
-## Build and run
+## Install, build and run
 
-    ./build.sh          # makes ./calc
+    ./install.sh        # builds it and adds it to the applications menu
+    ./build.sh          # only makes ./calculator
     ./build.sh test     # engine, editing and settings tests
-    ./calc              # --help lists the options
+    ./calculator        # --help lists the options
 
 It needs a Wayland desktop, Blood 0.0.19 and libraries that every desktop has (cairo, FreeType,
 HarfBuzz, xkbcommon, GLib, fontconfig) besides MPFR and MPC; no GTK, and no `-dev` packages. `curl`
 is used to download exchange rates, only when a currency is first converted and at most as often as
-the preferences say. Translations, the icon and the help pages are those of an installed
+the preferences say. Translations and the help pages are those of an installed
 `gnome-calculator`, libadwaita and GTK; without them, the interface is in English.
 
-To have it in the applications menu, put `calc` on the `PATH` and
-`data/org.blood.Calculator.desktop` in `~/.local/share/applications`.
+`install.sh` installs in `~/.local`, for the current user and without a password; `--system` installs
+in `/usr/local` for everyone, `--prefix DIR` elsewhere, and `--uninstall` removes it again. The command
+is `calculator`.
 
 ## Measured
 
@@ -50,7 +52,7 @@ differs in them is the blink of the text cursor and fewer than 500 pixels of smo
 - No completion popup while typing names of functions, variables and currencies, nor its preference.
 - The middle button does not paste the selected text.
 - "About" describes this program.
-- Settings, variables and functions are kept in its own files, in the `blood-calculator` folders of
+- Settings, variables and functions are kept in its own files, in the `calculator` folders of
   `~/.config` and `~/.local/share`, not shared with GNOME Calculator.
 - No GNOME Shell search provider.
 

@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// The display as pure data: the text being edited, its cursor and selection, the answer inside
 /// it, undo and redo. The interface feeds it keys and mirrors what it holds.

@@ -1,11 +1,11 @@
 Package {
-    name: "calc"
+    name: "calculator"
     version: "0.1.0"
     src: "src"
-    entry: "calc.main"
+    entry: "calculator.main"
     ffi: Ffi {
         symbols: [
-            "mpc_*", "mpfr_*", "calc_*",
+            "mpc_*", "mpfr_*",
             "g_*", "cairo_*", "FT_*", "hb_*", "xkb_*",
             "nl_langinfo", "setlocale", "bindtextdomain", "bind_textdomain_codeset", 
             "socket", "connect", "sendmsg", "recvmsg", "poll", "close", "memfd_create", "ftruncate",

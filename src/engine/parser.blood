@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 @derive(Copy, Eq)
 pub enum Err {

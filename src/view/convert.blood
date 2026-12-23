@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // Conversion mode: two amounts, each with its unit, that follow one another.
 

@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 pub struct Category {
     pub name: str

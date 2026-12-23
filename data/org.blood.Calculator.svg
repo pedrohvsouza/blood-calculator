@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- The same shapes are drawn by `logo` in src/view/layers.blood. -->
+  <rect x="20" y="28" width="88" height="94" rx="14" fill="#7d0f1b"/>
+  <rect x="20" y="6" width="88" height="110" rx="14" fill="#c8202f"/>
+  <rect x="30" y="16" width="68" height="28" rx="6" fill="#7d0f1b"/>
+  <rect x="30" y="18" width="68" height="28" rx="6" fill="#fbeeea"/>
+  <path d="M84 21 C86 26 91 30 91 35 C91 39 88 42 84 42 C80 42 77 39 77 35 C77 30 82 26 84 21 Z" fill="#c8202f"/>
+  <g fill="#7d0f1b">
+    <rect x="30" y="56" width="18" height="14" rx="5"/>
+    <rect x="55" y="56" width="18" height="14" rx="5"/>
+    <rect x="80" y="56" width="18" height="14" rx="5"/>
+    <rect x="30" y="75" width="18" height="14" rx="5"/>
+    <rect x="55" y="75" width="18" height="14" rx="5"/>
+    <rect x="30" y="94" width="18" height="14" rx="5"/>
+    <rect x="55" y="94" width="18" height="14" rx="5"/>
+    <rect x="80" y="75" width="18" height="33" rx="5"/>
+  </g>
+  <g fill="#f3b3ae">
+    <rect x="30" y="54" width="18" height="14" rx="5"/>
+    <rect x="55" y="54" width="18" height="14" rx="5"/>
+    <rect x="80" y="54" width="18" height="14" rx="5"/>
+  </g>
+  <g fill="#fbeeea">
+    <rect x="30" y="73" width="18" height="14" rx="5"/>
+    <rect x="55" y="73" width="18" height="14" rx="5"/>
+    <rect x="30" y="92" width="18" height="14" rx="5"/>
+    <rect x="55" y="92" width="18" height="14" rx="5"/>
+  </g>
+  <rect x="80" y="73" width="18" height="33" rx="5" fill="#33161b"/>
+</svg>

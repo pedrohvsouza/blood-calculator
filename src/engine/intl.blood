@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// Translations come from GNOME Calculator's own message catalogue when the system has it.
 pub extern service Intl {

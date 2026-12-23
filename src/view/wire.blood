@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // The Wayland protocol, spoken over its socket: messages out, events in, and file descriptors
 // alongside either. There is no libwayland: a calculator needs few of its features.

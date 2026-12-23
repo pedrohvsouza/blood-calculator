@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// Everything a calculation can see: the number pool, functions, variables and rates.
 pub struct Engine {

@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// The financial functions, in the order of their buttons: compounding term, double-declining
 /// depreciation, future value, gross profit margin, periodic payment, present value, periodic

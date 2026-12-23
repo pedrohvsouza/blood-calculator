@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 priv fn pad() -> Pad { Pad.new(Engine.new()) }
 

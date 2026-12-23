@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // Drawing: cairo for shapes, FreeType and HarfBuzz for text. Font files are given by path, so
 // fontconfig, the greatest cost of showing text, is never loaded.

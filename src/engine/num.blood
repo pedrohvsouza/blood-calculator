@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // Arbitrary-precision complex numbers on MPFR/MPC.
 //

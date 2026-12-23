@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// libadwaita's colours, for the light, dark and high-contrast themes and any accent.
 @derive(Copy)

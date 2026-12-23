@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// One currency's value: how many of it one IMF special drawing right buys.
 pub struct Rate {

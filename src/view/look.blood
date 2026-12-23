@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // The desktop's preferences: light or dark, high contrast, and the accent colour. They come from
 // its settings portal over D-Bus, spoken here directly: one question, and then its signals.

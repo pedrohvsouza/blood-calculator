@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// `₁₆` → 16; -1 when `s` holds anything but subscript digits.
 pub fn sub_atoi(s: str) -> i64 {

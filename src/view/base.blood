@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // Files, text and the locale, through GLib, which HarfBuzz brings along anyway.
 
@@ -91,7 +91,7 @@ priv fn write_file(dir: str, name: str, text: str) needs { Glib, std.mem.Arena }
     let _ = Glib.file_set(cs("$dir/$name"), cs(text), -1, 0)
 }
 
-priv fn folder(base: std.ffi.CStr) -> str { "${base.to_str() ?? "."}/blood-calculator" }
+priv fn folder(base: std.ffi.CStr) -> str { "${base.to_str() ?? "."}/calculator" }
 
 pub fn cache_folder() -> str needs { Glib } { folder(Glib.cache_dir()) }
 pub fn read_data(name: str) -> str needs { Glib, std.mem.Arena } { read_file("${folder(Glib.data_dir())}/$name") }

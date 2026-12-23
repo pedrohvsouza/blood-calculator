@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // A calculator window's contents: what it holds, and how its main view is drawn. Everything is
 // drawn anew for each picture; places that answer the pointer are noted along the way.

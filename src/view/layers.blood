@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // What opens over the main view: menus, lists to choose from, and dialogs. Each is a `Layer`;
 // only the topmost one answers the pointer and the keyboard.
@@ -892,31 +892,40 @@ priv fn shortcuts(mut v: Face, mut p: Painter, i: u64, active: bool) needs { Dra
     v.entry(mut p, i, 0, ex + 31.0, b.y + 13.0 + BASE, wide - 46.0, intl_adw("Search shortcuts"), active)
 }
 
-/// The application's icon, 128 pixels wide.
+/// The application's icon, 128 pixels wide: the shapes of data/org.blood.Calculator.svg.
 priv fn logo(p: Painter, x: f64, y: f64) needs { Draw } {
-    p.ink(0x9a9996, 1.0)
-    p.round(x + 24.0, y + 36.0, 80.0, 84.0, 8.0)
-    p.ink(0xdeddda, 1.0)
-    p.round(x + 24.0, y + 8.0, 80.0, 106.0, 8.0)
-    p.ink(0x77767b, 1.0)
-    p.round(x + 34.0, y + 18.0, 60.04, 14.0, 4.0)
-    p.ink(0x6fb182, 1.0)
-    p.round(x + 34.0, y + 20.0, 60.04, 16.0, 4.0)
+    let dark: u32 = 0x7d0f1b
+    let red: u32 = 0xc8202f
+    let pale: u32 = 0xfbeeea
+    p.ink(dark, 1.0)
+    p.round(x + 20.0, y + 28.0, 88.0, 94.0, 14.0)
+    p.ink(red, 1.0)
+    p.round(x + 20.0, y + 6.0, 88.0, 110.0, 14.0)
+    p.ink(dark, 1.0)
+    p.round(x + 30.0, y + 16.0, 68.0, 28.0, 6.0)
+    p.ink(pale, 1.0)
+    p.round(x + 30.0, y + 18.0, 68.0, 28.0, 6.0)
+    p.ink(red, 1.0)
+    Draw.move_to(p.c, x + 84.0, y + 21.0)
+    Draw.curve_to(p.c, x + 86.0, y + 26.0, x + 91.0, y + 30.0, x + 91.0, y + 35.0)
+    Draw.curve_to(p.c, x + 91.0, y + 39.0, x + 88.0, y + 42.0, x + 84.0, y + 42.0)
+    Draw.curve_to(p.c, x + 80.0, y + 42.0, x + 77.0, y + 39.0, x + 77.0, y + 35.0)
+    Draw.curve_to(p.c, x + 77.0, y + 30.0, x + 82.0, y + 26.0, x + 84.0, y + 21.0)
+    Draw.fill(p.c)
     for r in 0..3 {
         for c in 0..3 {
-            if c == 2 && r > 0 { continue }
-            let bx = x + 34.0 + 23.0 * c.to_f64()
-            let by = y + 44.0 + 22.0 * r.to_f64()
-            p.ink(if r == 0 { 0x5e5c64 } else { 0x3d3846 }, 1.0)
-            p.round(bx, by + 2.0, 14.0, 14.0, 7.0)
-            p.ink(if r == 0 { 0x9a9996 } else { 0x5e5c64 }, 1.0)
-            p.round(bx, by, 14.0, 14.0, 7.0)
+            if c == 2 && r == 2 { continue }
+            // The last key takes two rows.
+            let tall = c == 2 && r == 1
+            let h = if tall { 33.0 } else { 14.0 }
+            let bx = x + 30.0 + 25.0 * c.to_f64()
+            let by = y + 54.0 + 19.0 * r.to_f64()
+            p.ink(dark, 1.0)
+            p.round(bx, by + 2.0, 18.0, h, 5.0)
+            p.ink(if tall { 0x33161b } else if r == 0 { 0xf3b3ae } else { pale }, 1.0)
+            p.round(bx, by, 18.0, h, 5.0)
         }
     }
-    p.ink(0xc64600, 1.0)
-    p.round(x + 80.0, y + 86.0, 14.0, 18.0, 7.0)
-    p.ink(0xff7800, 1.0)
-    p.round(x + 80.0, y + 66.0, 14.0, 36.0, 7.0)
 }
 
 priv fn about(mut v: Face, mut p: Painter, i: u64) needs { Draw, Sys, Intl, std.mem.Arena } {

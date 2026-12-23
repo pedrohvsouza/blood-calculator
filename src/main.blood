@@ -1,6 +1,6 @@
-namespace calc
+namespace calculator
 
-priv const USAGE: str = "Usage: calc [OPTION…]
+priv const USAGE: str = "Usage: calculator [OPTION…]
 
   -m, --mode=MODE          Start in given mode (basic, advanced, financial,
                            programming, keyboard, conversion)
@@ -57,7 +57,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                 return 0
             }
             "-v" | "--version" => {
-                std.sys.Stdio.write_out("calc $VERSION\n")?
+                std.sys.Stdio.write_out("calculator $VERSION\n")?
                 return 0
             }
             "-h" | "--help" => {
@@ -79,7 +79,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         start_locale()
         run_window(path, equations, mode)
     }
-    if status != 0 { std.sys.Stdio.write_err_bytes("calc: no Wayland desktop at $path\n")? }
+    if status != 0 { std.sys.Stdio.write_err_bytes("calculator: no Wayland desktop at $path\n")? }
     status
 }
 

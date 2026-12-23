@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 // A window on a Wayland desktop: its surface, its two picture buffers, the pointer and the
 // keyboard. What happens is handed over as a list of `Input`s; the program answers by painting.
@@ -542,7 +542,7 @@ pub fn Screen.canvas(mut d: Screen) -> Option<u64> needs { Sys } {
         d.slots = []
         d.size = one
         d.shown = .Some((w, h))
-        let fd = Sys.memfd(c"calc", 1)
+        let fd = Sys.memfd(c"calculator", 1)
         let _ = Sys.ftruncate(fd, (one * 2).to_i64())
         // Readable and writable, shared. The second half costs nothing until it is needed.
         d.memory = Sys.mmap(0, one * 2, 3, 1, fd, 0)

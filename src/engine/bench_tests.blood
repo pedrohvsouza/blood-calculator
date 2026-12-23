@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// Runs expressions through a private engine and collects every mismatch, so that one wrong case
 /// does not hide the rest.

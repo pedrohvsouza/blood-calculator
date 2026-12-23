@@ -1,4 +1,4 @@
-namespace calc
+namespace calculator
 
 /// A line of text being edited.
 pub struct Field {

@@ -1,11 +1,14 @@
 [Desktop Entry]
-Name=Calculator (Blood)
-Name[pt_BR]=Calculadora (Blood)
+Type=Application
+Name=Calculator
+GenericName=Calculator
+GenericName[pt_BR]=Calculadora
 Comment=Perform arithmetic, scientific or financial calculations
 Comment[pt_BR]=Faça cálculos aritméticos, científicos ou financeiros
-Exec=calc
-Icon=org.gnome.Calculator
+Keywords=calculation;arithmetic;scientific;financial;
+Keywords[pt_BR]=cálculo;aritmética;científica;financeira;calculadora;
+Exec=calculator
+Icon=org.blood.Calculator
 Terminal=false
-Type=Application
-Categories=GNOME;Utility;Calculator;
+Categories=Utility;Calculator;
 StartupNotify=true
