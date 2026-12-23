@@ -80,7 +80,7 @@ pub fn Face.list_units(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
 priv fn comes_before(set: Settings, row: u64, title: str, other: u64, rival: str) -> bool needs { Glib, std.mem.Arena } {
     let liked = among(set.favorites, UNITS[row].name)
     if liked != among(set.favorites, UNITS[other].name) { return liked }
-    if set.currency == CurrencyStyle.Name { return Glib.collate(cs(title), cs(rival)) < 0 }
+    if set.currency == CurrencyStyle.Name { return collate(title, rival) < 0 }
     UNITS[row].name < UNITS[other].name
 }
 
@@ -91,7 +91,7 @@ pub fn kinds_by_title() -> (Vec<str>, Vec<u64>) needs { Intl, Glib, std.mem.Aren
     for i in 0..CATEGORIES.len() {
         let title = intl(CATEGORIES[i].title)
         let at: u64 = 0
-        while at < titles.len() && Glib.collate(cs(titles[at]), cs(title)) <= 0 { at += 1 }
+        while at < titles.len() && collate(titles[at], title) <= 0 { at += 1 }
         titles.insert(at, title) ?? {}
         order.insert(at, i) ?? {}
     }

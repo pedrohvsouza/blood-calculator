@@ -714,7 +714,7 @@ priv fn currencies_by_name(want: str) -> Vec<(str, u64)> needs { Intl, Glib, std
         let end = out.len()
         while at < end {
             let mid = (at + end) / 2
-            if Glib.collate(cs(name), cs(out[mid].0)) < 0 { end = mid } else { at = mid + 1 }
+            if collate(name, out[mid].0) < 0 { end = mid } else { at = mid + 1 }
         }
         out.insert(at, (name, i)) ?? {}
     }

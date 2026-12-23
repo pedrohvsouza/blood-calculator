@@ -33,22 +33,27 @@ pub fn run_window(path: str, equations: Vec<str>, start: Option<Mode>) -> u8 nee
     }
     if !d.open_window(std.os.env("XDG_ACTIVATION_TOKEN") ?? "") { return 1 }
     for line in equations { if line.trim() == "" { d.panes[0].v.calculate() } else { d.panes[0].v.pad.set_text(line) } }
-    while true {
-        let next: i64 = 0
-        // From the last one: a window that closes leaves the list.
-        let k = d.panes.len()
-        while k > 0 {
-            k -= 1
-            d.follow(k)
-        }
-        if d.panes.is_empty() { return 0 }
-        for i in 0..d.panes.len() {
-            let due = d.show(i)
-            if due > 0 && (next == 0 || due < next) { next = due }
-        }
-        if !d.wait(next) { return 1 }
+    let status: Option<u8> = .None
+    // Each turn has an arena of its own: what it lends to the libraries is gone after it.
+    while status is .None { provide { std.mem.Arena } { status = d.turn() } }
+    status ?? 0
+}
+
+/// Do what was asked, draw what changed and wait for more; the exit status when that was all.
+priv fn Desk.turn(mut d: Desk) -> Option<u8> needs { Sys, Draw, Keys, Glib, Mpc, Intl, std.mem.Arena } {
+    let next: i64 = 0
+    // From the last one: a window that closes leaves the list.
+    let k = d.panes.len()
+    while k > 0 {
+        k -= 1
+        d.follow(k)
     }
-    0
+    if d.panes.is_empty() { return .Some(0) }
+    for i in 0..d.panes.len() {
+        let due = d.show(i)
+        if due > 0 && (next == 0 || due < next) { next = due }
+    }
+    if d.wait(next) { .None } else { .Some(1) }
 }
 
 priv fn Desk.open_window(mut d: Desk, token: str) -> bool needs { Sys, Keys, Glib, Mpc, Intl, std.mem.Arena } {

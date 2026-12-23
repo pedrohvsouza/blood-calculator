@@ -32,6 +32,9 @@ pub fn cs(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
     std.ffi.CStr.from_str(s) catch { _ => std.ffi.CStr.from_str(s.replace("\0", "")) ?? c"" }
 }
 
+/// Whether `a` sorts before `b` in the user's language: below 0, 0 or above.
+pub fn collate(a: str, b: str) -> i32 needs { Glib } { provide { std.mem.Arena } { Glib.collate(cs(a), cs(b)) } }
+
 /// Own a string GLib allocated; `""` for null.
 pub fn take_text(p: u64) -> str needs { Glib } {
     if p == 0 { return "" }
