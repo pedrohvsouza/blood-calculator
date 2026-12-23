@@ -1072,6 +1072,34 @@ pub fn Mp.extreme(mut m: Mp, xs: Vec<Num>, sign: i32) -> Num needs { Mpc } {
     z
 }
 
+/// Prime factors of an integer, the sign on the first. Beyond 64 bits only small factors are
+/// looked for; what is left over is returned whole.
+pub fn Mp.factors(mut m: Mp, x: Num) -> Vec<Num> needs { Mpc } {
+    let left = m.abs(x)
+    let out: Vec<Num> = []
+    let limit = m.uint(std.u64.MAX)
+    let d: i64 = 2
+    while left.cmp(limit) > 0 && d < 100_000 {
+        let at = m.mark()
+        let q = m.div_int(left, d)
+        if q.is_integer() {
+            m.assign(left, q)
+            m.release(at)
+            out.push(m.int(d))
+        } else {
+            m.release(at)
+            d += if d == 2 { 1 } else { 2 }
+        }
+    }
+    if left.cmp(limit) > 0 {
+        out.push(left)
+    } else if m.cmp_int(left, 1) != 0 || out.is_empty() {
+        for f in factor_u64(left.to_u64()) { out.push(m.uint(f)) }
+    }
+    if x.is_negative() { out[0] = m.neg(out[0]) }
+    out
+}
+
 // ---- factorization -------------------------------------------------------------------------
 
 

@@ -1,0 +1,196 @@
+namespace calc
+
+priv fn pad() -> Pad { Pad.new(Engine.new()) }
+
+priv fn typing(mut p: Pad, s: str) needs { Mpc } {
+    for c in s.chars() { p.insert(std.text.from_scalar(c)) }
+}
+
+test "a result, undo and redo" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        typing(mut p, "12+30")
+        assert p.cursor == 5
+        p.solve()
+        assert p.display() == "42"
+        assert p.is_result()
+        assert p.done.len() == 1
+        assert p.done[0].equation == "12+30"
+        p.undo()
+        assert p.display() == "12+30"
+        assert !p.is_result()
+        p.undo()
+        assert p.display() == "12+3"
+        p.redo()
+        p.redo()
+        assert p.display() == "42"
+        assert p.is_result()
+        p.redo()
+        assert p.status == "No redo history"
+        p.e.close()
+    }
+}
+
+test "typing after a result" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        typing(mut p, "1÷3")
+        p.solve()
+        typing(mut p, "×3")
+        assert p.equation() == "_ ×3"
+        p.solve()
+        assert p.display() == "1"
+        typing(mut p, "7")
+        assert p.display() == "7"
+        p.e.close()
+    }
+}
+
+test "equals again" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        typing(mut p, "2+3")
+        p.solve()
+        p.solve()
+        assert p.display() == "8"
+        p.solve()
+        assert p.display() == "11"
+        assert p.done.len() == 3
+        assert p.done[1].equation == "5+3"
+        p.e.close()
+    }
+}
+
+test "thousands separators follow the edit" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        p.f.grouped = true
+        p.f.separator = "."
+        p.f.radix = ","
+        typing(mut p, "1234567,891")
+        assert p.display() == "1.234.567,891"
+        assert p.cursor == 13
+        assert p.equation() == "1234567.891"
+        p.edit(0, 1, "")
+        assert p.display() == "234.567,891"
+        p.set_text("1000+2000×3")
+        assert p.display() == "1.000+2.000×3"
+        p.solve()
+        assert p.display() == "7.000"
+        p.e.close()
+    }
+}
+
+test "an error is selected where it is shown" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        p.f.grouped = true
+        p.f.separator = ","
+        p.set_text("1000+4÷(0)")
+        p.solve()
+        assert p.status == "Division by zero is undefined"
+        assert p.blame == .Some(Span { from: 8, to: 11 }) || p.blame == .Some(Span { from: 9, to: 10 })
+        p.set_text("2×foo")
+        p.solve()
+        assert p.status == "Unknown variable “foo”"
+        assert p.anchor == 2
+        assert p.cursor == 5
+        typing(mut p, "3")
+        assert p.display() == "2×3"
+        assert p.status == ""
+        p.e.close()
+    }
+}
+
+test "shorthand and brackets" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        typing(mut p, "2××3")
+        assert p.display() == "2^3"
+        p.clear()
+        typing(mut p, "8>>>1")
+        assert p.display() == "8⋙1"
+        p.clear()
+        p.brackets("(", ")")
+        p.insert("5")
+        p.brackets("(", ")")
+        assert p.display() == "(5)"
+        p.anchor = 0
+        p.square()
+        assert p.display() == "((5))²"
+        p.clear()
+        p.insert("2")
+        p.exponent("×10")
+        p.minus()
+        p.digit(1)
+        p.digit(2)
+        assert p.display() == "2×10⁻¹²"
+        p.clear()
+        p.insert("8")
+        p.anchor = 0
+        p.nth_root()
+        assert p.display() == "√(8)"
+        p.digit(3)
+        assert p.display() == "₃√(8)"
+        p.solve()
+        assert p.display() == "2"
+        p.e.close()
+    }
+}
+
+test "bases, words and bits" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        p.set_text("255")
+        p.set_base(16)
+        assert p.display() == "FF"
+        p.set_base(2)
+        assert p.display() == "11111111"
+        p.set_base(10)
+        p.toggle_bit(0)
+        assert p.display() == "254"
+        p.set_word(8)
+        p.toggle_bit(63)
+        p.set_text("−1")
+        p.set_word(16)
+        p.toggle_bit(15)
+        assert p.display() == "32767"
+        p.set_word(8)
+        assert p.display() == "255"
+        p.e.close()
+    }
+}
+
+test "factors in the display" {
+    provide { Mpc, Intl } {
+        let p = pad()
+        p.set_text("360")
+        p.factorize()
+        assert p.display() == "2×2×2×3×3×5"
+        p.set_text("−15")
+        p.factorize()
+        assert p.display() == "−3×5"
+        p.set_text("2.5")
+        p.factorize()
+        assert p.status == "Need an integer to factorize"
+        p.set_text("1267650600228229401496703205376")
+        p.factorize()
+        assert p.display().starts_with("2×2×2")
+        p.e.close()
+    }
+}
+
+test "when equals is typed rather than pressed" {
+    let p = pad()
+    let yes = ["x", "foo", "f(x)", "add(a;b)", "_a"]
+    let no = ["1+1", "", "2x+1", "(1+2)", "sin(1)+2", "_ "]
+    for s in yes {
+        p.set_text(s)
+        assert p.wants_equals()
+    }
+    for s in no {
+        p.set_text(s)
+        assert p.equation() == s
+        if s != "(1+2)" { assert !p.wants_equals() }
+    }
+}

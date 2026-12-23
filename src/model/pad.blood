@@ -1,0 +1,823 @@
+namespace calc
+
+/// The display as pure data: the text being edited, its cursor and selection, the answer inside
+/// it, undo and redo. The interface feeds it keys and mirrors what it holds.
+///
+/// Positions count characters.
+pub struct Pad {
+    pub e: Engine
+    pub f: Format = Format {}
+    pub angle: Angle = .Degrees
+    pub word: u64 = 64
+    pub text: Vec<u32> = []
+    pub cursor: u64 = 0
+    /// The selection's other end; equal to `cursor` when nothing is selected.
+    pub anchor: u64 = 0
+    /// The part of the text that stands for the exact last answer.
+    pub ans_at: Option<Span> = .None
+    pub mode: Script = .Normal
+    pub status: str = ""
+    /// What the message is about, to select in the text.
+    pub blame: Option<Span> = .None
+    /// Calculations finished since the interface last looked.
+    pub done: Vec<Entry> = []
+    priv ans: Kept = Kept {}
+    /// The answer came from solving, so going back leads to its question.
+    priv solved: bool = false
+    priv super_minus: bool = false
+    priv undos: Vec<State> = []
+    priv redos: Vec<State> = []
+}
+
+@derive(Copy, Eq)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+}
+
+/// Where typed digits go: `2`, `²` or `₂`.
+@derive(Copy, Eq)
+pub enum Script { Normal, Super, Sub }
+
+pub struct Entry {
+    pub equation: str
+    pub answer: Kept
+    pub base: i64
+}
+
+@derive(Copy, Eq)
+priv enum Side { Before, Start, End, After }
+
+priv struct State {
+    text: Vec<u32>
+    cursor: u64
+    ans_at: Option<Span>
+    ans: Kept
+    solved: bool
+    mode: Script
+    super_minus: bool
+    status: str
+}
+
+priv const MAX_UNDO: u64 = 1000
+
+/// The answer as the parser sees it.
+priv const ANSWER: str = "_ "
+
+pub fn Pad.new(move e: Engine) -> Pad {
+    e.interactive = true
+    e.ans = .Some(Kept {})
+    Pad { e }
+}
+
+pub fn chars_of(s: str) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for c in s.chars() {
+        let u: u32 = c
+        v.push(u)
+    }
+    v
+}
+
+pub fn str_of(v: [u32]) -> str {
+    let s = ""
+    for c in v { s.push_scalar(c) }
+    s
+}
+
+pub fn Pad.display(p: Pad) -> str { str_of(p.text) }
+pub fn Pad.is_empty(p: Pad) -> bool { p.text.is_empty() }
+pub fn Pad.can_undo(p: Pad) -> bool { p.undos.len() > 0 }
+pub fn Pad.can_redo(p: Pad) -> bool { p.redos.len() > 0 }
+pub fn Pad.has_selection(p: Pad) -> bool { p.cursor != p.anchor }
+
+priv fn selected(p: Pad) -> Span {
+    if p.cursor < p.anchor { Span { from: p.cursor, to: p.anchor } } else { Span { from: p.anchor, to: p.cursor } }
+}
+
+priv fn move_to(mut p: Pad, at: u64) {
+    p.cursor = at
+    p.anchor = at
+}
+
+pub fn Pad.set_mode(mut p: Pad, mode: Script) {
+    if p.mode == mode { return }
+    p.super_minus = mode == Script.Super
+    p.mode = mode
+}
+
+// ---- undo ----------------------------------------------------------------------------------
+
+priv fn snapshot(p: Pad) -> State {
+    State {
+        text: p.text.clone(), cursor: p.cursor, ans_at: p.ans_at, ans: p.ans.clone(), solved: p.solved,
+        mode: p.mode, super_minus: p.super_minus, status: p.status.clone(),
+    }
+}
+
+priv fn remember(mut p: Pad) {
+    p.status = ""
+    p.blame = .None
+    p.redos = []
+    if p.undos.len() >= MAX_UNDO { p.undos.drop_front(MAX_UNDO / 4) }
+    p.undos.push(snapshot(p))
+}
+
+priv fn restore(mut p: Pad, move s: State) {
+    move_to(mut p, s.cursor)
+    p.ans_at = s.ans_at
+    p.solved = s.solved
+    p.mode = s.mode
+    p.super_minus = s.super_minus
+    p.status = s.status.clone()
+    p.blame = .None
+    set_answer(mut p, s.ans.clone())
+    p.text = s.text.clone()
+}
+
+priv fn set_answer(mut p: Pad, move k: Kept) {
+    p.e.ans = .Some(k.clone())
+    p.ans = k
+}
+
+pub fn Pad.undo(mut p: Pad) needs { Intl } {
+    let s = p.undos.pop() catch { _ => {
+        p.status = intl("No undo history")
+        return
+    } }
+    p.redos.push(snapshot(p))
+    restore(mut p, s)
+}
+
+pub fn Pad.redo(mut p: Pad) needs { Intl } {
+    let s = p.redos.pop() catch { _ => {
+        p.status = intl("No redo history")
+        return
+    } }
+    p.undos.push(snapshot(p))
+    restore(mut p, s)
+}
+
+// ---- raw text ------------------------------------------------------------------------------
+
+/// Put `with` in place of `from..to`, carrying the cursor and the answer along.
+priv fn splice(mut p: Pad, from: u64, to: u64, with: [u32]) {
+    let out: Vec<u32> = Vec.with_capacity(p.text.len() + with.len())
+    for i in 0..from { out.push(p.text[i]) }
+    for c in with { out.push(c) }
+    for i in to..p.text.len() { out.push(p.text[i]) }
+    p.text = out
+    let grown = with.len()
+    p.cursor = shifted(p.cursor, from, to, grown, true)
+    p.anchor = shifted(p.anchor, from, to, grown, true)
+    if p.ans_at is .Some(a) {
+        // Text added at either edge of the answer stays outside it.
+        let s = Span { from: shifted(a.from, from, to, grown, true), to: shifted(a.to, from, to, grown, false) }
+        p.ans_at = if s.to > s.from { .Some(s) } else { .None }
+    }
+}
+
+priv fn shifted(at: u64, from: u64, to: u64, grown: u64, after: bool) -> u64 {
+    if at < from || (at == from && !after) { return at }
+    if at >= to { return at - (to - from) + grown }
+    from + (if after { grown } else { 0 })
+}
+
+/// An edit the user made: one undo step, `from..to` replaced by `with`.
+pub fn Pad.edit(mut p: Pad, from: u64, to: u64, with: str) needs { Mpc } {
+    let new = chars_of(with)
+    if from == to && new.is_empty() { return }
+    remember(mut p)
+    let result = p.is_result()
+    if p.ans_at is .Some(a) {
+        let cut = from < a.to && to > a.from
+        let inside = !new.is_empty() && from >= a.from && from < a.to
+        if cut || inside { p.ans_at = .None }
+    }
+    // A digit typed after a result starts a new calculation.
+    if result && from == to && from == p.text.len() && !new.is_empty()
+        && (is_digit(p, new[0]) || new[0] == radix(p)) {
+        p.ans_at = .None
+        p.text = new
+        let end = p.text.len()
+        move_to(mut p, end)
+    } else {
+        splice(mut p, from, to, new)
+        move_to(mut p, from + new.len())
+    }
+    regroup(mut p)
+}
+
+/// Replace everything.
+pub fn Pad.set_text(mut p: Pad, s: str) {
+    if p.text.is_empty() && s == "" { return }
+    remember(mut p)
+    p.text = chars_of(s)
+    p.ans_at = .None
+    let end = p.text.len()
+    move_to(mut p, end)
+    regroup(mut p)
+}
+
+pub fn Pad.clear(mut p: Pad) {
+    p.mode = .Normal
+    p.set_text("")
+    p.status = ""
+    p.blame = .None
+}
+
+pub fn Pad.backspace(mut p: Pad) needs { Mpc } {
+    let s = selected(p)
+    if s.from != s.to {
+        p.edit(s.from, s.to, "")
+    } else if p.cursor > 0 {
+        let at = p.cursor
+        p.edit(at - 1, at, "")
+    }
+}
+
+// ---- digit groups --------------------------------------------------------------------------
+
+priv fn radix(p: Pad) -> u32 { std.text.scalar_at(p.f.radix, 0) }
+
+priv fn group_mark(p: Pad) -> u32 {
+    let s = p.f.group_mark()
+    if s == "" { ' ' } else { std.text.scalar_at(s, 0) }
+}
+
+priv fn is_group_mark(p: Pad, c: u32) -> bool {
+    c == ' ' || (p.f.separator != "" && c == std.text.scalar_at(p.f.separator, 0))
+}
+
+priv fn is_digit(p: Pad, c: u32) -> bool {
+    digit_of(c) >= 0 || (p.f.show_base == 16 && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+}
+
+/// Digits from `at` to the end of the number, allowing single separators between them.
+priv fn digits_ahead(p: Pad, at: u64) -> u64 {
+    let n: u64 = 0
+    let gap = false
+    for i in at..p.text.len() {
+        let c = p.text[i]
+        if is_group_mark(p, c) {
+            if gap { return n }
+            gap = true
+        } else if is_digit(p, c) {
+            gap = false
+            n += 1
+        } else {
+            return n
+        }
+    }
+    n
+}
+
+/// Put thousands separators where they belong and take them out from where they do not.
+priv fn regroup(mut p: Pad) {
+    let in_number = false
+    let in_fraction = false
+    let after_mark = false
+    let left: u64 = 0
+    let size = p.f.group_size()
+    let mark: [u32; 1] = [group_mark(p)]
+    let i: u64 = 0
+    while i < p.text.len() {
+        let c = p.text[i]
+        let due = p.f.grouped && in_number && !in_fraction && !after_mark && left > 0 && left % size == 0
+        after_mark = false
+        if p.ans_at is .Some(a) && i >= a.from && i <= a.to {
+            in_number = false
+            in_fraction = false
+            i += 1
+            continue
+        }
+        if is_digit(p, c) {
+            if !in_number { left = digits_ahead(p, i) }
+            in_number = true
+            if due {
+                splice(mut p, i, i, mark)
+                i += 1
+                after_mark = true
+            }
+            if left > 0 { left -= 1 }
+        } else if c == radix(p) {
+            in_number = true
+            in_fraction = true
+        } else if is_group_mark(p, c) {
+            if due {
+                p.text[i] = mark[0]
+                after_mark = true
+            } else if in_number || c != ' ' {
+                // A space outside a number was typed on purpose; anything else is a leftover.
+                splice(mut p, i, i + 1, [])
+                continue
+            }
+        } else {
+            in_number = false
+            in_fraction = false
+        }
+        i += 1
+    }
+}
+
+// ---- meaning -------------------------------------------------------------------------------
+
+/// What the parser reads, and where each of its characters sits in the text.
+priv fn source(p: Pad) -> (str, Vec<u64>) {
+    let out = ""
+    let map: Vec<u64> = []
+    let after_digit = false
+    let n = p.text.len()
+    let i: u64 = 0
+    while i < n {
+        if p.ans_at is .Some(a) && i == a.from {
+            out.push(ANSWER)
+            map.push(a.from)
+            map.push(a.from)
+            i = a.to
+            after_digit = false
+            continue
+        }
+        let c = p.text[i]
+        let before_digit = i + 1 < n && is_digit(p, p.text[i + 1])
+        if c == group_mark(p) && after_digit && before_digit {
+            // A separator: not part of the number's value.
+        } else {
+            if c == radix(p) && (after_digit || before_digit) { out.push(".") } else { out.push_scalar(c) }
+            map.push(i)
+        }
+        after_digit = is_digit(p, c)
+        i += 1
+    }
+    map.push(n)
+    (out, map)
+}
+
+pub fn Pad.equation(p: Pad) -> str { source(p).0 }
+
+/// The whole text is one answer.
+pub fn Pad.is_result(p: Pad) -> bool {
+    if p.ans_at is .Some(a) { return a.from == 0 && a.to == p.text.len() }
+    false
+}
+
+/// Only a sign or a decimal point so far.
+priv fn is_unfinished(p: Pad) -> bool {
+    let s = p.text.view_of()
+    let from: u64 = if s.len() > 0 && (s[0] == '+' || s[0] == '-' || s[0] == 0x2212) { 1 } else { 0 }
+    s.len() > 0 && (s.len() == from || (s.len() == from + 1 && s[from] == radix(p)))
+}
+
+/// The number the text amounts to without calculating anything.
+pub fn Pad.number(mut p: Pad) -> Option<Num> needs { Mpc } {
+    if p.is_result() {
+        let k = p.ans.clone()
+        return .Some(p.e.m.load(k))
+    }
+    if p.text.is_empty() { return .None }
+    let s = p.equation()
+    p.e.m.parse(s, p.f.base)
+}
+
+/// Show `x` as the answer. `solved` records it in the history with the text that led to it.
+pub fn Pad.set_number(mut p: Pad, x: Num, solved: bool, show_base: i64) needs { Mpc, Intl } {
+    let base = p.f.base
+    if show_base != 0 { p.f.show_base = show_base }
+    let s = p.f.text(mut p.e.m, x)
+    let k = x.keep()
+    if solved {
+        p.done.push(Entry { equation: p.display().replace("\\cdot", "×"), answer: k.clone(), base: p.f.show_base })
+    }
+    remember(mut p)
+    p.text = chars_of(s)
+    let end = p.text.len()
+    move_to(mut p, end)
+    p.ans_at = .Some(Span { from: 0, to: end })
+    set_answer(mut p, k)
+    p.solved = solved
+    p.f.show_base = base
+    if p.f.error != "" { p.status = intl(p.f.error) }
+}
+
+/// Show `x` as if it had been typed.
+priv fn set_number_as_input(mut p: Pad, x: Num) needs { Mpc } {
+    let style = p.f.style
+    let zeroes = p.f.zeroes
+    p.f.style = .Fixed
+    p.f.zeroes = false
+    let s = p.f.text(mut p.e.m, x)
+    p.f.style = style
+    p.f.zeroes = zeroes
+    p.set_text(s)
+}
+
+/// Rewrite the answer after a change of format.
+pub fn Pad.reformat(mut p: Pad) needs { Mpc, Intl } {
+    if p.ans_at is .Some(a) {
+        let k = p.ans.clone()
+        let mark = p.e.m.mark()
+        let x = p.e.m.load(k)
+        let s = chars_of(p.f.text(mut p.e.m, x))
+        p.e.m.release(mark)
+        p.ans_at = .None
+        splice(mut p, a.from, a.to, s)
+        p.ans_at = .Some(Span { from: a.from, to: a.from + s.len() })
+        p.status = if p.f.error != "" { intl(p.f.error) } else { "" }
+    }
+    regroup(mut p)
+}
+
+pub fn Pad.set_base(mut p: Pad, base: i64) needs { Mpc, Intl } {
+    if p.f.base == base && p.f.show_base == base { return }
+    let mark = p.e.m.mark()
+    let x = p.number()
+    p.f.base = base
+    p.f.show_base = base
+    p.reformat()
+    if !p.is_empty() && !p.is_result() && !is_unfinished(p) && x is .Some(v) { set_number_as_input(mut p, v) }
+    p.e.m.release(mark)
+}
+
+/// Fit the number shown to a new word size.
+pub fn Pad.set_word(mut p: Pad, bits: u64) needs { Mpc, Intl } {
+    if p.word == bits { return }
+    p.word = bits
+    if bits == 64 || p.is_empty() || is_unfinished(p) { return }
+    let mark = p.e.m.mark()
+    if p.number() is .Some(x) && !x.is_complex() && !p.e.m.is_float(x) {
+        let neg = x.is_negative()
+        let v: u64 = if neg { x.to_i64().to_u64() } else { x.to_u64() }
+        let z = if neg && (v >> (bits - 1)) & 1 == 1 {
+            p.e.m.int((v | (std.u64.MAX << bits)).to_i64())
+        } else {
+            p.e.m.uint(v & word_mask(bits))
+        }
+        if p.is_result() { p.set_number(z, false, 0) } else { set_number_as_input(mut p, z) }
+    }
+    p.e.m.release(mark)
+}
+
+// ---- solving -------------------------------------------------------------------------------
+
+priv fn message(p: Parse) -> str needs { Intl } {
+    match p.err {
+        .UnknownVariable => fill(intl("Unknown variable “%s”"), p.err_text)
+        .UnknownRate => fill(intl("Exchange rate for “%s” is not available"), p.err_text)
+        .UnknownUnit => fill(intl("Unknown unit “%s”"), p.err_text)
+        .UnknownFunction => fill(intl("Function “%s” is not defined"), p.err_text)
+        .UnknownConversion => intl("Unknown conversion")
+        .Mp => if p.err_text == "" { intl("Malformed expression") } else { intl(p.err_text) }
+        _ => intl("Malformed expression")
+    }
+}
+
+/// `=`. On a result, repeat the operation that produced it.
+pub fn Pad.solve(mut p: Pad) needs { Mpc, Intl } {
+    if p.is_empty() { return }
+    if p.is_result() {
+        repeat_last(mut p)
+        return
+    }
+    p.mode = .Normal
+    let (src, map) = source(p)
+    let mark = p.e.m.mark()
+    let q = Parse.new(src, p.f.base, p.word, p.angle)
+    p.e.m.reset_error()
+    let z = q.run(mut p.e)
+    p.status = ""
+    p.blame = .None
+    if z is .Some(x) {
+        p.set_number(x, true, q.show_base)
+    } else {
+        p.status = message(q)
+        let told = q.err != Err.Invalid && q.err != Err.UnknownConversion
+        if told && q.err_end > q.err_start && q.err_end < map.len() {
+            let s = widen(p, Span { from: map[q.err_start], to: map[q.err_end] })
+            p.blame = .Some(s)
+            p.anchor = s.from
+            p.cursor = s.to
+        }
+    }
+    p.e.m.release(mark)
+    p.e.m.trim(16)
+}
+
+priv fn repeat_last(mut p: Pad) needs { Mpc, Intl } {
+    if !p.solved || !p.can_undo() { return }
+    let from = p.undos[p.undos.len() - 1].text.clone()
+    let was = p.undos[p.undos.len() - 1].ans.clone()
+    // Read the question again with the answer it was asked with.
+    let now = p.ans.clone()
+    let back = snapshot(p)
+    p.ans_at = p.undos[p.undos.len() - 1].ans_at
+    p.text = from
+    let src = p.equation()
+    set_answer(mut p, was)
+    let mark = p.e.m.mark()
+    let q = Parse.new(src, p.f.base, p.word, p.angle)
+    p.e.m.reset_error()
+    let _ = q.run(mut p.e)
+    let again = ""
+    if q.repeat_with is .Some(v) && q.repeat_op != "" { again = "${q.repeat_op}${p.f.text(mut p.e.m, v)}" }
+    p.e.m.release(mark)
+    restore(mut p, back)
+    set_answer(mut p, now)
+    if again == "" { return }
+    let end = p.text.len()
+    p.edit(end, end, again)
+    p.solve()
+}
+
+/// Grow an error's span so that it does not cut a pair of brackets in half.
+priv fn widen(p: Pad, s: Span) -> Span {
+    let from = s.from
+    let to = s.to
+    let open: i64 = 0
+    for i in from..to {
+        if p.text[i] == '(' { open += 1 }
+        if p.text[i] == ')' { open -= 1 }
+    }
+    while open > 0 && to < p.text.len() && p.text[to] == ')' {
+        to += 1
+        open -= 1
+    }
+    while open < 0 && from > 0 && p.text[from - 1] == '(' {
+        from -= 1
+        open += 1
+    }
+    while from > 0 && to < p.text.len() && p.text[from - 1] == '(' && p.text[to] == ')' {
+        from -= 1
+        to += 1
+    }
+    Span { from, to }
+}
+
+pub fn Pad.factorize(mut p: Pad) needs { Mpc, Intl } {
+    if p.is_empty() { return }
+    let mark = p.e.m.mark()
+    let refused = true
+    if p.number() is .Some(x) && x.is_integer() && !is_unfinished(p) {
+        refused = false
+        let parts = p.e.m.factors(x)
+        let s = ""
+        for k in parts {
+            if s != "" { s.push("×") }
+            s.push(p.f.text(mut p.e.m, k))
+        }
+        p.set_text(s)
+    }
+    p.e.m.release(mark)
+    if refused { p.status = intl("Need an integer to factorize") }
+}
+
+/// Flip a bit of the number shown; bit 0 is the least significant.
+pub fn Pad.toggle_bit(mut p: Pad, bit: u64) needs { Mpc, Intl } {
+    let mark = p.e.m.mark()
+    if p.number() is .Some(x) && !x.is_complex() {
+        let z = x
+        if p.e.m.is_float(x) {
+            z = if p.word == 64 {
+                p.e.m.from_f64_bits(x.to_f64_bits() ^ (1 << bit))
+            } else {
+                p.e.m.from_f32_bits(x.to_f32_bits() ^ (1 << bit.to_u32()))
+            }
+        } else if x.is_negative() {
+            let v = x.to_i64().to_u64()
+            if bit == p.word - 1 && v >= std.u64.MAX << (p.word - 1) { v = v & word_mask(p.word) }
+            v = v ^ (1 << bit)
+            // Clearing the sign bit leaves a positive number.
+            z = if v >> 63 == 1 { p.e.m.int(v.to_i64()) } else { p.e.m.uint(v) }
+        } else {
+            z = p.e.m.uint(x.to_u64() ^ (1 << bit))
+        }
+        p.set_number(z, false, 0)
+    }
+    p.e.m.release(mark)
+}
+
+pub fn Pad.store(mut p: Pad, name: str) needs { Mpc, Intl } {
+    let mark = p.e.m.mark()
+    if p.number() is .Some(x) { p.e.set_variable(name, x) } else { p.status = intl("No sane value to store") }
+    p.e.m.release(mark)
+}
+
+// ---- typing --------------------------------------------------------------------------------
+
+priv fn char_before(p: Pad, at: u64) -> u32 { if at == 0 || at > p.text.len() { 0 } else { p.text[at - 1] } }
+
+priv fn is_scripted(s: str) -> bool {
+    for c in s.chars() {
+        if super_digit(c) < 0 && sub_digit(c) < 0 && c != 0x207B { return false }
+    }
+    true
+}
+
+/// Type `s` over the selection. `**`, `<<`, `>>` and `>>>` become `^`, `≪`, `≫` and `⋙`.
+pub fn Pad.insert(mut p: Pad, s: str) needs { Mpc } {
+    let sel = selected(p)
+    if sel.from == sel.to {
+        let before = char_before(p, sel.from)
+        let swap = if s == "×" && before == 0xD7 {
+            "^"
+        } else if s == ">" && before == '>' {
+            "≫"
+        } else if s == ">" && before == 0x226B {
+            "⋙"
+        } else if s == "<" && before == '<' {
+            "≪"
+        } else {
+            ""
+        }
+        if swap != "" {
+            p.edit(sel.from - 1, sel.from, swap)
+            return
+        }
+    }
+    if is_scripted(s) {
+        if s != "" && sub_digit(std.text.scalar_at(s, 0)) < 0 { p.super_minus = false }
+    } else {
+        p.mode = .Normal
+        p.super_minus = false
+    }
+    p.edit(sel.from, sel.to, s)
+}
+
+/// Wrap the selection.
+priv fn enclose(mut p: Pad, before: str, after: str, to: Side) {
+    let s = selected(p)
+    remember(mut p)
+    let a = chars_of(before)
+    let b = chars_of(after)
+    splice(mut p, s.to, s.to, b)
+    splice(mut p, s.from, s.from, a)
+    let at = match to {
+        .Before => s.from
+        .Start => s.from + a.len()
+        .End => s.to + a.len()
+        .After => s.to + a.len() + b.len()
+    }
+    move_to(mut p, at)
+}
+
+priv fn is_word_char(c: u32) -> bool {
+    c == '_' || (std.text.Char.check(c) is .Some(k) && c != 0 && std.text.is_alphabetic(k))
+}
+
+/// `(`, or `)` when a bracket is waiting to be closed; around the selection, both.
+pub fn Pad.brackets(mut p: Pad, open: str, close: str) needs { Mpc } {
+    if p.has_selection() {
+        enclose(mut p, open, close, .End)
+        return
+    }
+    let o = std.text.scalar_at(open, 0)
+    let c = std.text.scalar_at(close, 0)
+    let depth: i64 = 0
+    for i in 0..p.cursor {
+        if p.text[i] == o { depth += 1 }
+        if p.text[i] == c { depth -= 1 }
+    }
+    let at = p.cursor
+    let closing = depth > 0 && char_before(p, at) != o
+    p.insert(if closing { close } else { open })
+}
+
+pub fn Pad.function(mut p: Pad, name: str, brackets: bool) needs { Mpc } {
+    let gap = if is_word_char(char_before(p, selected(p).from)) { " " } else { "" }
+    if p.has_selection() || brackets {
+        enclose(mut p, "$gap$name(", ")", .End)
+    } else {
+        p.insert("$gap$name ")
+    }
+}
+
+/// A postfix (`after`) or prefix sign.
+pub fn Pad.symbol(mut p: Pad, s: str, after: bool) needs { Mpc } {
+    if !p.has_selection() {
+        p.insert(s)
+    } else if after {
+        enclose(mut p, "(", ")$s", .After)
+    } else {
+        enclose(mut p, "$s(", ")", .End)
+    }
+}
+
+/// A name, kept apart from the letters around it.
+pub fn Pad.name(mut p: Pad, s: str) needs { Mpc } {
+    let sel = selected(p)
+    let a = if is_word_char(char_before(p, sel.from)) { " " } else { "" }
+    let b = if sel.to < p.text.len() && is_word_char(p.text[sel.to]) { " " } else { "" }
+    p.insert("$a$s$b")
+}
+
+pub fn Pad.square(mut p: Pad) needs { Mpc } {
+    if p.has_selection() {
+        enclose(mut p, "(", ")²", .After)
+        return
+    }
+    let at = p.cursor
+    p.insert(if super_digit(char_before(p, at)) >= 0 { " ²" } else { "²" })
+}
+
+pub fn Pad.nth_root(mut p: Pad) needs { Mpc } {
+    if p.has_selection() {
+        enclose(mut p, "√(", ")", .Before)
+    } else {
+        p.insert("√")
+        let at = p.cursor - 1
+        move_to(mut p, at)
+    }
+    p.set_mode(.Sub)
+}
+
+pub fn Pad.logarithm(mut p: Pad) needs { Mpc } {
+    if p.has_selection() { enclose(mut p, "(", ")", .Before) }
+    p.insert("log")
+    p.set_mode(.Sub)
+}
+
+/// `base` raised to what is typed next, or to the selection.
+pub fn Pad.exponent(mut p: Pad, base: str) needs { Mpc } {
+    if !p.has_selection() {
+        if base == "" {
+            p.insert("^")
+        } else {
+            p.insert(base)
+            p.set_mode(.Super)
+        }
+        return
+    }
+    let s = selected(p)
+    let raised = ""
+    for i in s.from..s.to {
+        let c = p.text[i]
+        let d = digit_of(c)
+        if d >= 0 {
+            raised.push(superscript(d))
+        } else if i == s.from && s.to > s.from + 1 && (c == '-' || c == 0x2212) {
+            raised.push("⁻")
+        } else {
+            enclose(mut p, "$base^(", ")", if base == "" { .Before } else { .End })
+            return
+        }
+    }
+    p.insert("$base$raised")
+    if base == "" { move_to(mut p, s.from) }
+}
+
+pub fn Pad.minus(mut p: Pad) needs { Mpc } {
+    if p.mode == Script.Super && p.super_minus {
+        p.insert("⁻")
+    } else {
+        p.insert("−")
+        p.mode = .Normal
+    }
+}
+
+pub fn Pad.digit(mut p: Pad, d: u64) needs { Mpc } {
+    if d >= 10 {
+        p.insert(hex_digit(d.to_i64()))
+        return
+    }
+    p.insert(match p.mode {
+        .Normal => "$d"
+        .Super => superscript(d.to_i64())
+        .Sub => std.text.from_scalar(0x2080 + d.to_u32())
+    })
+}
+
+pub fn Pad.point(mut p: Pad) needs { Mpc } {
+    let s = p.f.radix.clone()
+    p.insert(s)
+}
+
+/// Spaces before the cursor, dropped so that `x ²` becomes `x²`.
+pub fn Pad.trim_before(mut p: Pad) needs { Mpc } {
+    let to = p.cursor
+    let from = to
+    while from > 0 && p.text[from - 1] == ' ' { from -= 1 }
+    if from < to { p.edit(from, to, "") }
+}
+
+/// `=` is part of a definition rather than a request to calculate: `x`, `f(a;b)`.
+pub fn Pad.wants_equals(p: Pad) -> bool {
+    let s = p.equation().trim()
+    let letters: u64 = 0
+    let word = true
+    for c in s.chars() {
+        if c == '_' { continue }
+        if std.text.is_alphabetic(c) { letters += 1 } else { word = false }
+    }
+    if word && letters > 0 { return true }
+    if !s.ends_with(")") { return false }
+    let cut = s.find("(") ?? s.len()
+    if cut == s.len() { return false }
+    for i in 0..cut {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != ' ' { return false }
+    }
+    for i in cut + 1..s.len() - 1 {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != ';' { return false }
+    }
+    true
+}
