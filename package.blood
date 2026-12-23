@@ -9,6 +9,8 @@ Package {
             "g_*", "gtk_*", "gdk_*", "adw_*", "pango_*",
             "nl_langinfo", "setlocale", "bindtextdomain", "bind_textdomain_codeset", "textdomain",
             "malloc_trim",
+            "socket", "connect", "sendmsg", "recvmsg", "poll", "close", "memfd_create", "ftruncate",
+            "mmap", "munmap", "memcpy", "calloc", "free",
         ]
         linux: Link {
             libs: ["adwaita-1", "gtk-4", "pango-1.0", "gio-2.0", "gobject-2.0", "glib-2.0", "mpc", "mpfr"]

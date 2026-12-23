@@ -1,0 +1,212 @@
+namespace calc
+
+// The Wayland protocol, spoken over its socket: messages out, events in, and file descriptors
+// alongside either. There is no libwayland: a calculator needs few of its features.
+
+pub extern service Sys {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket";
+    fn connect(fd: i32, address: [u8]) -> i32 = "connect";
+    fn sendmsg(fd: i32, message: u64, flags: i32) -> i64 = "sendmsg";
+    fn recvmsg(fd: i32, message: u64, flags: i32) -> i64 = "recvmsg";
+    fn poll(fds: u64, n: u64, ms: i32) -> i32 = "poll";
+    fn close(fd: i32) -> i32 = "close";
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create";
+    fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate";
+    fn mmap(at: u64, size: u64, access: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
+    fn munmap(at: u64, size: u64) -> i32 = "munmap";
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn free(p: u64) = "free";
+    /// Copy bytes to an address.
+    fn poke(to: u64, bytes: [u8]) -> u64 = "memcpy";
+    /// Copy bytes from an address.
+    fn peek(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
+}
+
+/// The connection. Objects are the protocol's numbers; 1 is the display.
+pub struct Wire {
+    pub fd: i32
+    out: Vec<u8> = []
+    out_fds: Vec<i32> = []
+    input: Vec<u8> = []
+    pub in_fds: Vec<i32> = []
+    last: u32 = 1
+    spare: Vec<u32> = []
+    /// Zeroed memory for `msghdr` (at 0), `iovec` (64), `pollfd` (96), control (128) and data (512).
+    mem: u64
+}
+
+/// An event: who it comes from, which it is, and its arguments, read in order.
+pub struct Event {
+    pub from: u32
+    pub code: u32
+    args: Vec<u8>
+    at: u64 = 0
+}
+
+priv const ROOM: u64 = 16384
+
+/// Connect to the compositor at a socket's path; `.None` when nothing answers there.
+pub fn Wire.open(path: str) -> Option<Wire> needs { Sys } {
+    // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC.
+    let fd = Sys.socket(1, 0o2000001, 0)
+    let address: Vec<u8> = [1, 0]
+    for i in 0..path.len() { address.push(path.byte(i)) }
+    address.push(0)
+    if fd < 0 || address.len() > 110 || Sys.connect(fd, address) != 0 { return .None }
+    .Some(Wire { fd, mem: Sys.calloc(1, 512 + ROOM) })
+}
+
+pub fn Wire.id(mut w: Wire) -> u32 {
+    if w.spare.len() > 0 { return w.spare.pop() ?? 0 }
+    w.last += 1
+    w.last
+}
+
+/// The compositor is done with an object's number.
+pub fn Wire.forget(mut w: Wire, id: u32) { w.spare.push(id) }
+
+/// Queue a request whose arguments are all whole numbers.
+pub fn Wire.send(mut w: Wire, to: u32, code: u32, args: [i32]) {
+    let bytes: Vec<u8> = []
+    for a in args { bytes.push_u32_le(a.to_u32()) }
+    w.send_bytes(to, code, bytes)
+}
+
+pub fn Wire.send_bytes(mut w: Wire, to: u32, code: u32, args: Vec<u8>) {
+    w.out.push_u32_le(to)
+    w.out.push_u32_le((args.len().to_u32() + 8) << 16 | code)
+    for b in args { w.out.push(b) }
+}
+
+/// Add a file descriptor to the request about to be sent. It is closed once sent.
+pub fn Wire.attach(mut w: Wire, fd: i32) { w.out_fds.push(fd) }
+
+/// Append text the way requests carry it: its size, itself, a zero, and padding.
+pub fn put_text(mut to: Vec<u8>, s: str) {
+    to.push_u32_le(s.len().to_u32() + 1)
+    for i in 0..s.len() { to.push(s.byte(i)) }
+    to.push(0)
+    while to.len() % 4 != 0 { to.push(0) }
+}
+
+priv fn put_u64(mut b: Vec<u8>, x: u64) {
+    b.push_u32_le(x.to_u32())
+    b.push_u32_le((x >> 32).to_u32())
+}
+
+/// `msghdr` over the data and control areas.
+priv fn header(w: Wire, size: u64, control: u64) needs { Sys } {
+    let h: Vec<u8> = []
+    for x in [0u64, 0, w.mem + 64, 1, if control > 0 { w.mem + 128 } else { 0 }, control, 0] { put_u64(mut h, x) }
+    let _ = Sys.poke(w.mem, h)
+    let v: Vec<u8> = []
+    put_u64(mut v, w.mem + 512)
+    put_u64(mut v, size)
+    let _ = Sys.poke(w.mem + 64, v)
+}
+
+/// Send what is queued. `false` when the connection is gone.
+pub fn Wire.flush(mut w: Wire) -> bool needs { Sys } {
+    let at: u64 = 0
+    while at < w.out.len() {
+        let n = std.num.min(w.out.len() - at, ROOM)
+        let _ = Sys.poke(w.mem + 512, w.out[at..at + n])
+        let control: u64 = 0
+        if w.out_fds.len() > 0 {
+            let c: Vec<u8> = []
+            put_u64(mut c, 16 + 4 * w.out_fds.len())
+            // SOL_SOCKET, SCM_RIGHTS.
+            c.push_u32_le(1)
+            c.push_u32_le(1)
+            for f in w.out_fds { c.push_u32_le(f.to_u32()) }
+            while c.len() % 8 != 0 { c.push(0) }
+            control = c.len()
+            let _ = Sys.poke(w.mem + 128, c)
+        }
+        header(w, n, control)
+        // MSG_NOSIGNAL.
+        let sent = Sys.sendmsg(w.fd, w.mem, 0x4000)
+        if sent <= 0 { return false }
+        for f in w.out_fds { let _ = Sys.close(f) }
+        w.out_fds = []
+        at += sent.to_u64()
+    }
+    w.out = []
+    true
+}
+
+/// Wait until the compositor, or another descriptor, has something to say: bit 0 for the
+/// compositor, bit 1 for `other` (-1 for none). `ms` < 0 waits for ever.
+pub fn Wire.wait(w: Wire, other: i32, ms: i32) -> u64 needs { Sys } {
+    let p: Vec<u8> = []
+    p.push_u32_le(w.fd.to_u32())
+    p.push_u32_le(1)
+    p.push_u32_le(other.to_u32())
+    p.push_u32_le(1)
+    let _ = Sys.poke(w.mem + 96, p)
+    if Sys.poll(w.mem + 96, 2, ms) <= 0 { return 0 }
+    let r: [u8; 16] = [0; 16]
+    let _ = Sys.peek(mut r, w.mem + 96, 16)
+    (if r[6] != 0 { 1u64 } else { 0 }) | (if r[14] != 0 { 2u64 } else { 0 })
+}
+
+/// Take in what has arrived. `false` when the connection is gone.
+pub fn Wire.receive(mut w: Wire) -> bool needs { Sys } {
+    header(w, ROOM, 256)
+    // MSG_CMSG_CLOEXEC.
+    let n = Sys.recvmsg(w.fd, w.mem, 0x40000000)
+    if n <= 0 { return false }
+    let data: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    let _ = Sys.peek(mut data, w.mem + 512, n.to_u64())
+    for b in data { w.input.push(b) }
+    let h: [u8; 8] = [0; 8]
+    let _ = Sys.peek(mut h, w.mem + 40, 8)
+    let size = std.bytes.load_u32_le(h, 0).to_u64()
+    if size >= 20 {
+        let c: Vec<u8> = Vec.filled(size, 0)
+        let _ = Sys.peek(mut c, w.mem + 128, size)
+        let end = std.num.min(std.bytes.load_u32_le(c, 0).to_u64(), size)
+        let at: u64 = 16
+        while at + 4 <= end {
+            w.in_fds.push(std.bytes.load_u32_le(c, at).to_i32())
+            at += 4
+        }
+    }
+    true
+}
+
+/// The next whole event received.
+pub fn Wire.next(mut w: Wire) -> Option<Event> {
+    if w.input.len() < 8 { return .None }
+    let head = std.bytes.load_u32_le(w.input, 4)
+    let size = (head >> 16).to_u64()
+    if size < 8 || w.input.len() < size { return .None }
+    let e = Event { from: std.bytes.load_u32_le(w.input, 0), code: head & 0xFFFF, args: w.input[8..size].to_vec() }
+    w.input.drop_front(size)
+    .Some(e)
+}
+
+pub fn Event.u(mut e: Event) -> u32 {
+    if e.at + 4 > e.args.len() { return 0 }
+    e.at += 4
+    std.bytes.load_u32_le(e.args, e.at - 4)
+}
+
+pub fn Event.i(mut e: Event) -> i32 { e.u().to_i32() }
+
+/// A coordinate, in 256ths of a pixel.
+pub fn Event.fixed(mut e: Event) -> f64 { e.i().to_f64() / 256.0 }
+
+pub fn Event.bytes(mut e: Event) -> Vec<u8> {
+    let n = e.u().to_u64()
+    if n == 0 || e.at + n > e.args.len() { return [] }
+    let b = e.args[e.at..e.at + n].to_vec()
+    e.at += (n + 3) / 4 * 4
+    b
+}
+
+pub fn Event.text(mut e: Event) -> str {
+    let b = e.bytes()
+    if b.is_empty() { return "" }
+    std.text.from_utf8_slice(b[0..b.len() - 1]) ?? ""
+}
