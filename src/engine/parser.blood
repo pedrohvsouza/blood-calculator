@@ -1,0 +1,870 @@
+namespace calc
+
+@derive(Copy, Eq)
+pub enum Err {
+    None, Invalid, UnknownVariable, UnknownFunction, UnknownConversion, UnknownUnit, UnknownRate, Mp,
+}
+
+priv const NONE: u64 = 0xFFFF_FFFF
+
+// Precedence, loosest first. Each bracket level adds DEPTH, so nothing climbs out of it.
+priv const P_CONVERT: u64 = 0
+priv const P_UNIT: u64 = 1
+priv const P_TOP: u64 = 2
+priv const P_ADD: u64 = 3
+priv const P_MULTIPLY: u64 = 4
+priv const P_DIVIDE: u64 = 5
+priv const P_NOT: u64 = 6
+priv const P_FUNCTION: u64 = 7
+priv const P_BOOLEAN: u64 = 8
+priv const P_PERCENT: u64 = 9
+priv const P_POWER: u64 = 10
+priv const P_FACTORIAL: u64 = 11
+priv const P_VALUE: u64 = 12
+priv const P_DEPTH: u64 = 13
+
+/// Recursion this deep is a mistake or an attack; refusing it keeps the stack safe.
+priv const MAX_NESTING: u64 = 1000
+
+@derive(Copy, Eq)
+priv enum Op {
+    Name, Value, Variable, VariablePower, Assign,
+    FnName, FnArgs, FnBody, FnDefine, Call,
+    Negate, Abs, Floor, Ceiling, Fraction, Round, Percent, Factorial, Not, Root,
+    Add, Subtract, Multiply, Divide, Mod, Power, PowerInt,
+    ShiftLeft, ShiftRight, ShiftUright,
+    And, Nand, Or, Nor, Xor, Xnor,
+    ToBase, Convert,
+}
+
+priv struct Node {
+    op: Op
+    /// The tokens behind this node: `first..last`, empty for a node the parser made up.
+    first: u64 = 0
+    last: u64 = 0
+    prec: u64
+    parent: u64 = NONE
+    left: u64 = NONE
+    right: u64 = NONE
+    text: str = ""
+    /// Root degree; or the token holding it when 0.
+    n: i64 = 0
+    /// `a + b%` means `a × (1 + b/100)`.
+    percent: bool = false
+    /// An operator the user typed, which `=` can repeat.
+    typed: bool = false
+}
+
+pub struct Parse {
+    pub src: str
+    pub at: u64 = 0
+    pub mark: u64 = 0
+    pub eos: bool = false
+    pub toks: Vec<Token> = []
+    pub base: i64
+    pub wordlen: u64
+    pub angle: Angle
+    /// The base the answer asked to be shown in (`… in hex`).
+    pub show_base: i64
+    pub err: Err = .None
+    pub err_text: str = ""
+    /// In characters.
+    pub err_start: u64 = 0
+    pub err_end: u64 = 0
+    /// The outermost operator and its right operand: `=` again repeats them.
+    pub repeat_op: str = ""
+    pub repeat_with: Option<Num> = .None
+    priv next: u64 = 0
+    priv nodes: Vec<Node> = []
+    priv root: u64 = NONE
+    priv last: u64 = NONE
+    priv depth: u64 = 0
+    priv nesting: u64 = 0
+}
+
+pub fn Parse.new(src: str, base: i64, wordlen: u64, angle: Angle) -> Parse {
+    Parse { src: src.clone(), base, wordlen, angle, show_base: base }
+}
+
+priv fn chars_before(s: str, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let v: view str = s[0..at]
+    v.char_count()
+}
+
+/// Positions are byte offsets into the source.
+pub fn Parse.set_error(mut p: Parse, err: Err, text: str, start: u64, end: u64) {
+    p.err = err
+    p.err_text = text.clone()
+    p.err_start = chars_before(p.src, start)
+    p.err_end = chars_before(p.src, end)
+}
+
+/// Report the failure of a nested expression as this one's.
+pub fn Parse.adopt(mut p: Parse, q: Parse) {
+    p.err = q.err
+    p.err_text = q.err_text.clone()
+}
+
+// ---- tokens and tree -----------------------------------------------------------------------
+
+priv fn take(mut p: Parse) -> Token {
+    let last = p.toks.len() - 1
+    if p.next > last { return p.toks[last] }
+    let t = p.toks[p.next]
+    p.next += 1
+    t
+}
+
+priv fn untake(mut p: Parse) { if p.next > 0 { p.next -= 1 } }
+
+priv fn peek(p: Parse) -> Tok {
+    let last = p.toks.len() - 1
+    p.toks[if p.next > last { last } else { p.next }].kind
+}
+
+priv fn accept(mut p: Parse, kind: Tok) -> bool {
+    if peek(p) != kind { return false }
+    let _ = take(mut p)
+    true
+}
+
+priv fn text_of(p: Parse, i: u64) -> str {
+    if i >= p.toks.len() { return "" }
+    p.src[p.toks[i].start..p.toks[i].end].clone()
+}
+
+priv fn level(p: Parse, prec: u64) -> u64 { prec + p.depth * P_DEPTH }
+
+/// A node for the token just taken.
+priv fn typed(p: Parse, op: Op, prec: u64) -> Node {
+    Node { op, first: p.next - 1, last: p.next, prec: level(p, prec), typed: true }
+}
+
+priv fn implied(p: Parse, op: Op, prec: u64) -> Node { Node { op, prec: level(p, prec) } }
+
+/// Hang `node` where its precedence puts it. What was there becomes its operand: the right one
+/// for a prefix operator (`unary`), the left one otherwise.
+priv fn insert(mut p: Parse, move node: Node, unary: bool) -> u64 {
+    let prec = node.prec
+    let rightward = prec % P_DEPTH == P_POWER
+    let id = p.nodes.len()
+    p.nodes.push(node)
+    if p.root == NONE {
+        p.root = id
+        p.last = id
+        return id
+    }
+    let at = p.last
+    while at != NONE && (p.nodes[at].prec > prec || (p.nodes[at].prec == prec && !rightward)) {
+        at = p.nodes[at].parent
+    }
+    let child = p.root
+    if at == NONE {
+        p.root = id
+    } else {
+        child = p.nodes[at].right
+        p.nodes[at].right = id
+        p.nodes[id].parent = at
+    }
+    if child != NONE { p.nodes[child].parent = id }
+    if unary { p.nodes[id].right = child } else { p.nodes[id].left = child }
+    p.last = id
+    if unary {
+        while p.nodes[p.last].right != NONE { p.last = p.nodes[p.last].right }
+    }
+    id
+}
+
+priv fn times(mut p: Parse) { let _ = insert(mut p, implied(p, .Multiply, P_MULTIPLY), false) }
+
+priv fn is_known(e: Engine, name: str) -> bool {
+    if e.is_variable(name) { return true }
+    // `xy` is `x × y` when both exist.
+    for c in name.chars() {
+        let one = ""
+        one.push_char(c)
+        if !e.is_variable(one) { return false }
+    }
+    true
+}
+
+// ---- grammar -------------------------------------------------------------------------------
+
+/// Scan and parse. The tree is left ready for `solve`.
+pub fn Parse.build(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    p.scan(mut e)
+    let ok = statement(mut p, mut e)
+    let t = take(mut p)
+    if t.kind == Tok.Assign { t = take(mut p) }
+    if t.kind != Tok.Eos {
+        if p.err == Err.None {
+            let text = p.src[t.start..t.end].clone()
+            p.set_error(.Invalid, text, t.start, t.end)
+        }
+        return false
+    }
+    if !ok {
+        if p.err == Err.None { p.set_error(.Invalid, "", 0, 0) }
+        return false
+    }
+    p.err = .None
+    p.err_text = ""
+    p.err_start = 0
+    p.err_end = 0
+    true
+}
+
+/// Evaluate the whole expression; on `None` the reason is in `err`.
+pub fn Parse.run(mut p: Parse, mut e: Engine) -> Option<Num> needs { Mpc, Intl } {
+    if !p.build(mut e) { return .None }
+    let root = p.root
+    let z = solve(mut p, mut e, root)
+    if p.err != Err.None { return .None }
+    if !(z is .Some(_)) { p.set_error(.Invalid, "", 0, 0) }
+    z
+}
+
+priv fn statement(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    let t = take(mut p)
+    if t.kind != Tok.Variable && t.kind != Tok.Function {
+        untake(mut p)
+        return expression(mut p, mut e)
+    }
+    let after = take(mut p)
+    if after.kind == Tok.Assign {
+        let at = p.next - 2
+        let _ = insert(mut p, Node { op: .Name, first: at, last: at + 1, prec: P_VALUE }, false)
+        let _ = insert(mut p, Node { op: .Assign, first: at + 1, last: at + 2, prec: 0 }, false)
+        return expression(mut p, mut e)
+    }
+    untake(mut p)
+    untake(mut p)
+    if after.kind == Tok.LRound && definition(mut p) { return true }
+    expression(mut p, mut e)
+}
+
+/// `name ( args ) = body`; anything else is handed back untouched.
+priv fn definition(mut p: Parse) -> bool {
+    let from = p.next
+    let name = text_of(p, from)
+    let i = from + 2
+    let args = ""
+    while p.toks[i].kind != Tok.RRound {
+        if p.toks[i].kind == Tok.Eos { return false }
+        args.push(text_of(p, i))
+        i += 1
+    }
+    if p.toks[i + 1].kind != Tok.Assign { return false }
+    let assign = i + 1
+    let body = ""
+    i += 2
+    while p.toks[i].kind != Tok.Eos {
+        if p.toks[i].kind == Tok.Variable {
+            body.push("(${text_of(p, i)})")
+        } else {
+            body.push(text_of(p, i))
+        }
+        i += 1
+    }
+    p.next = i
+    let _ = insert(mut p, Node { op: .FnName, text: name, prec: P_VALUE }, false)
+    let _ = insert(mut p, Node { op: .Call, prec: P_FUNCTION }, false)
+    let _ = insert(mut p, Node { op: .FnArgs, first: from + 2, last: assign - 1, text: args, prec: P_VALUE }, false)
+    let _ = insert(mut p, Node { op: .FnDefine, first: assign, last: assign + 1, prec: 0 }, false)
+    let _ = insert(mut p, Node { op: .FnBody, text: body, prec: P_VALUE }, false)
+    true
+}
+
+priv fn is_measure(k: Tok) -> bool { k == Tok.Unit || k == Tok.Currency }
+
+/// `in hex`, or `km in miles`; optional.
+priv fn conversion(mut p: Parse) {
+    let at = p.next
+    let n = p.toks.len()
+    if at + 2 >= n { return }
+    let a = p.toks[at].kind
+    let b = p.toks[at + 1].kind
+    let c = p.toks[at + 2].kind
+    if a == Tok.In && b == Tok.Unit && c == Tok.Eos {
+        let to = Node { op: .ToBase, first: at, last: at + 1, prec: level(p, P_CONVERT) }
+        let _ = insert(mut p, to, false)
+        let name = Node { op: .Name, first: at + 1, last: at + 2, prec: level(p, P_UNIT) }
+        let _ = insert(mut p, name, false)
+        p.next = at + 2
+    } else if is_measure(a) && b == Tok.In && is_measure(c) {
+        let from = Node { op: .Name, first: at, last: at + 1, prec: level(p, P_UNIT) }
+        let _ = insert(mut p, from, false)
+        let by = Node { op: .Convert, first: at + 1, last: at + 2, prec: level(p, P_CONVERT) }
+        let _ = insert(mut p, by, false)
+        let to = Node { op: .Name, first: at + 2, last: at + 3, prec: level(p, P_UNIT) }
+        let _ = insert(mut p, to, false)
+        p.next = at + 3
+    }
+}
+
+priv fn expression(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    if !operand(mut p, mut e) { return false }
+    if !rest(mut p, mut e) { return false }
+    conversion(mut p)
+    true
+}
+
+/// Something between a pair of marks that applies to all of it: `|x|`, `⌊x⌋`, `[x]`, `{x}`.
+priv fn enclosed(mut p: Parse, mut e: Engine, op: Op, close: Tok) -> bool needs { Mpc, Intl } {
+    p.depth += 1
+    let _ = insert(mut p, typed(p, op, P_TOP), true)
+    if !expression(mut p, mut e) { return false }
+    if !accept(mut p, close) { return false }
+    p.depth -= 1
+    true
+}
+
+priv fn operand(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    if p.nesting > MAX_NESTING { return false }
+    p.nesting += 1
+    let ok = operand_at(mut p, mut e)
+    p.nesting -= 1
+    ok
+}
+
+priv fn operand_at(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    let t = take(mut p)
+    match t.kind {
+        .Eos | .Assign => {
+            untake(mut p)
+            false
+        }
+        .LRound => {
+            p.depth += 1
+            if !expression(mut p, mut e) { return false }
+            if !accept(mut p, .RRound) { return false }
+            p.depth -= 1
+            if peek(p) != Tok.Number { return true }
+            times(mut p)
+            expression(mut p, mut e)
+        }
+        .LSquare => enclosed(mut p, mut e, .Round, .RSquare)
+        .LCurly => enclosed(mut p, mut e, .Fraction, .RCurly)
+        .Abs => enclosed(mut p, mut e, .Abs, .Abs)
+        .LFloor => enclosed(mut p, mut e, .Floor, .RFloor)
+        .LCeiling => enclosed(mut p, mut e, .Ceiling, .RCeiling)
+        .Not => {
+            let _ = insert(mut p, typed(p, .Not, P_NOT), true)
+            expression(mut p, mut e)
+        }
+        .Number => {
+            let _ = insert(mut p, typed(p, .Value, P_VALUE), false)
+            if !starts_factor(peek(p)) { return true }
+            times(mut p)
+            variable(mut p, mut e)
+        }
+        .Subtract => {
+            let _ = insert(mut p, typed(p, .Negate, P_POWER), true)
+            operand(mut p, mut e)
+        }
+        .Add => {
+            if !accept(mut p, .Number) { return false }
+            let _ = insert(mut p, typed(p, .Value, P_VALUE), false)
+            true
+        }
+        _ => {
+            untake(mut p)
+            variable(mut p, mut e)
+        }
+    }
+}
+
+priv fn starts_factor(k: Tok) -> bool {
+    k is .Function | .Variable | .SubNumber | .Root | .Root3 | .Root4
+}
+
+/// The operator a token stands for and its precedence.
+priv fn binary(k: Tok) -> Option<(Op, u64)> {
+    let r: (Op, u64) = match k {
+        .Power => (Op.Power, P_POWER)
+        .Multiply => (Op.Multiply, P_MULTIPLY)
+        .Divide => (Op.Divide, P_DIVIDE)
+        .Mod => (Op.Mod, P_DIVIDE)
+        .And => (Op.And, P_BOOLEAN)
+        .Nand => (Op.Nand, P_BOOLEAN)
+        .Or => (Op.Or, P_BOOLEAN)
+        .Nor => (Op.Nor, P_BOOLEAN)
+        .Xor => (Op.Xor, P_BOOLEAN)
+        .Xnor => (Op.Xnor, P_BOOLEAN)
+        .ShiftLeft => (Op.ShiftLeft, P_BOOLEAN)
+        .ShiftRight => (Op.ShiftRight, P_BOOLEAN)
+        .ShiftUright => (Op.ShiftUright, P_BOOLEAN)
+        _ => return .None
+    }
+    .Some(r)
+}
+
+/// Whether what follows `a + b%` binds looser than the percent sign, so that `b%` is a plain
+/// hundredth: `100 + 50% × 2`.
+priv fn loose(k: Tok) -> bool {
+    match k {
+        .Eos | .Assign => false
+        .Power | .Percentage | .Factorial | .Root | .Root3 | .Root4 | .Number | .Variable | .LRound | .RRound => false
+        _ => true
+    }
+}
+
+/// Everything after an operand. A chain of operators is a loop, not recursion.
+priv fn rest(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    loop {
+        let t = take(mut p)
+        if binary(t.kind) is .Some((op, prec)) {
+            let _ = insert(mut p, typed(p, op, prec), false)
+            if !operand(mut p, mut e) { return false }
+            continue
+        }
+        match t.kind {
+            .LRound => {
+                times(mut p)
+                p.depth += 1
+                if !expression(mut p, mut e) { return false }
+                if !accept(mut p, .RRound) { return false }
+                p.depth -= 1
+            }
+            .SupNumber | .NsupNumber => {
+                let _ = insert(mut p, implied(p, .PowerInt, P_POWER), false)
+                let _ = insert(mut p, typed(p, .Name, P_VALUE), false)
+            }
+            .Factorial => { let _ = insert(mut p, typed(p, .Factorial, P_FACTORIAL), true) }
+            .Percentage => { let _ = insert(mut p, typed(p, .Percent, P_PERCENT), true) }
+            .Add | .Subtract => {
+                let op = if t.kind == Tok.Add { Op.Add } else { Op.Subtract }
+                let id = insert(mut p, typed(p, op, P_ADD), false)
+                if !operand(mut p, mut e) { return false }
+                if peek(p) != Tok.Percentage { continue }
+                let right = p.nodes[id].right
+                if right == NONE || p.nodes[right].prec <= P_PERCENT {
+                    // The sign belongs to the right-hand side alone.
+                    let _ = rest(mut p, mut e)
+                    return true
+                }
+                let _ = take(mut p)
+                if loose(peek(p)) {
+                    untake(mut p)
+                    if !rest(mut p, mut e) { return true }
+                }
+                p.nodes[id].prec = level(p, P_PERCENT)
+                p.nodes[id].percent = true
+                return true
+            }
+            _ => {
+                untake(mut p)
+                return true
+            }
+        }
+    }
+}
+
+priv fn root_of(mut p: Parse, mut e: Engine, n: i64, degree: u64) -> bool needs { Mpc, Intl } {
+    let node = typed(p, .Root, P_POWER)
+    node.n = n
+    node.text = text_of(p, degree)
+    let _ = insert(mut p, node, true)
+    expression(mut p, mut e)
+}
+
+priv fn variable(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    let t = take(mut p)
+    match t.kind {
+        .Function | .Mod => {
+            untake(mut p)
+            invocation(mut p, mut e)
+        }
+        .SubNumber | .SupNumber => {
+            let degree = p.next - 1
+            if !accept(mut p, .Root) { return false }
+            root_of(mut p, mut e, 0, degree)
+        }
+        .Root => root_of(mut p, mut e, 2, NONE)
+        .Root3 => root_of(mut p, mut e, 3, NONE)
+        .Root4 => root_of(mut p, mut e, 4, NONE)
+        .Variable => {
+            untake(mut p)
+            term(mut p, mut e)
+        }
+        _ => false
+    }
+}
+
+priv fn invocation(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    p.depth += 1
+    let from = p.next
+    let name = take(mut p)
+    let label = typed(p, .FnName, P_VALUE)
+    label.text = text_of(p, from)
+    let _ = insert(mut p, label, false)
+    let node = Node {
+        op: .Call, first: from, last: from + 1,
+        prec: level(p, if name.kind == Tok.Mod { P_DIVIDE } else { P_FUNCTION }),
+    }
+    if peek(p) is .SupNumber | .NsupNumber {
+        node.text = text_of(p, p.next)
+        let _ = take(mut p)
+    }
+    let _ = insert(mut p, node, false)
+    // `log 2 (8)` is the base-2 logarithm of 8.
+    let base = ""
+    if text_of(p, from).eq_ignore_ascii_case("log") && peek(p) == Tok.Number
+        && p.toks[p.next + 1].kind == Tok.LRound {
+        base = text_of(p, p.next)
+        let _ = take(mut p)
+    }
+    if accept(mut p, .LRound) {
+        let open: u64 = 1
+        let args = ""
+        let first = p.next
+        loop {
+            let t = take(mut p)
+            if t.kind == Tok.Eos || t.kind == Tok.Assign {
+                p.next = from
+                p.depth -= 1
+                return false
+            }
+            if t.kind == Tok.LRound { open += 1 }
+            if t.kind == Tok.RRound {
+                open -= 1
+                if open == 0 { break }
+            }
+            args.push(" ")
+            args.push(p.src[t.start..t.end])
+        }
+        if base != "" && args != "" { args.push(";$base") }
+        let inner = Node { op: .FnArgs, first, last: p.next - 1, text: args, prec: level(p, P_VALUE) }
+        let _ = insert(mut p, inner, false)
+        p.depth -= 1
+        return true
+    }
+    if !operand(mut p, mut e) {
+        untake(mut p)
+        p.depth -= 1
+        return false
+    }
+    if accept(mut p, .Factorial) { let _ = insert(mut p, typed(p, .Factorial, P_FACTORIAL), true) }
+    p.depth -= 1
+    if !rest(mut p, mut e) {
+        untake(mut p)
+        return false
+    }
+    true
+}
+
+priv fn term(mut p: Parse, mut e: Engine) -> bool needs { Mpc, Intl } {
+    let at = p.next
+    let t = take(mut p)
+    if t.kind != Tok.Variable { return false }
+    let name = text_of(p, at)
+    if !is_known(e, name) {
+        let kind = if peek(p) == Tok.LRound { Err.UnknownFunction } else { Err.UnknownVariable }
+        p.set_error(kind, name, t.start, t.end)
+        return false
+    }
+    let node = typed(p, .Variable, P_VALUE)
+    if peek(p) == Tok.SupNumber {
+        node.op = .VariablePower
+        node.text = text_of(p, p.next)
+        let _ = take(mut p)
+    }
+    let _ = insert(mut p, node, false)
+    if !starts_factor(peek(p)) { return true }
+    times(mut p)
+    variable(mut p, mut e)
+}
+
+// ---- evaluation ----------------------------------------------------------------------------
+
+/// Byte range of the source under nodes `a..b`, for underlining an error.
+priv fn blame(mut p: Parse, why: str, a: u64, b: u64) {
+    let l = a
+    let r = b
+    while p.nodes[l].left != NONE { l = p.nodes[l].left }
+    while p.nodes[r].right != NONE { r = p.nodes[r].right }
+    let start: u64 = 0
+    let end: u64 = 0
+    if p.nodes[l].first < p.nodes[l].last { start = p.toks[p.nodes[l].first].start }
+    if p.nodes[r].first < p.nodes[r].last { end = p.toks[p.nodes[r].last - 1].end }
+    p.set_error(.Mp, why, start, end)
+}
+
+/// Turn a pending arithmetic error into this expression's error.
+priv fn check(mut p: Parse, mut e: Engine, a: u64, b: u64) needs { Mpc } {
+    e.m.check_flags()
+    if e.m.error == "" { return }
+    let why = e.m.error.clone()
+    e.m.error = ""
+    if a != NONE && b != NONE { blame(mut p, why, a, b) } else { p.set_error(.Mp, why, 0, 0) }
+}
+
+priv fn solve(mut p: Parse, mut e: Engine, id: u64) -> Option<Num> needs { Mpc, Intl } {
+    if id == NONE { return .None }
+    if p.nesting > MAX_NESTING { return .None }
+    p.nesting += 1
+    let z = solve_at(mut p, mut e, id)
+    p.nesting -= 1
+    z
+}
+
+priv fn solve_at(mut p: Parse, mut e: Engine, id: u64) -> Option<Num> needs { Mpc, Intl } {
+    let op = p.nodes[id].op
+    let left = p.nodes[id].left
+    let right = p.nodes[id].right
+    let word = text_of(p, p.nodes[id].first)
+    match op {
+        .Name | .FnName | .FnArgs | .FnBody => return .None
+        .Value => return e.m.parse(word, p.base)
+        .Variable | .VariablePower => return solve_variable(mut p, mut e, id)
+        .Call => return solve_call(mut p, mut e, id)
+        .ToBase => {
+            let b = if right == NONE { 0i64 } else { base_named(text_of(p, p.nodes[right].first)) }
+            if b == 0 {
+                let t = p.toks[p.nodes[id].first]
+                p.set_error(.UnknownConversion, word, t.start, t.end)
+                return .None
+            }
+            p.show_base = b
+            return solve(mut p, mut e, left)
+        }
+        .Convert => return solve_convert(mut p, mut e, id)
+        .FnDefine => {
+            if left == NONE || right == NONE { return .None }
+            let name = p.nodes[p.nodes[left].left].text.clone()
+            let args = p.nodes[p.nodes[left].right].text.clone()
+            let body = p.nodes[right].text.clone()
+            if define(mut e, mut p, name, args, body) { return .Some(e.m.int(0)) }
+            return .None
+        }
+        .Assign => {
+            let .Some(r) = solve(mut p, mut e, right) else { return .None }
+            let name = text_of(p, p.nodes[left].first)
+            e.set_variable(name, r)
+            check(mut p, mut e, right, right)
+            return .Some(r)
+        }
+        .PowerInt => {
+            let base: Num = match solve(mut p, mut e, left) {
+                .Some(v) => v
+                // A power of a power: `2³²` stacks as names.
+                .None => {
+                    if left == NONE || p.nodes[left].op != Op.Name { return .None }
+                    e.m.int(super_atoi(text_of(p, p.nodes[left].first)))
+                }
+            }
+            let n = super_atoi(text_of(p, p.nodes[right].first))
+            let z = e.m.pow_int(base, n)
+            check(mut p, mut e, left, right)
+            return .Some(z)
+        }
+        _ => ()
+    }
+    if op is .Negate | .Abs | .Floor | .Ceiling | .Fraction | .Round | .Percent | .Factorial | .Not | .Root {
+        let .Some(r) = solve(mut p, mut e, right) else { return .None }
+        let z = match op {
+            .Negate => e.m.neg(r)
+            .Abs => e.m.abs(r)
+            .Floor => e.m.floor(r)
+            .Ceiling => e.m.ceil(r)
+            .Fraction => e.m.frac_part(r)
+            .Round => e.m.round(r)
+            .Percent => e.m.div_int(r, 100)
+            .Factorial => e.m.factorial(r)
+            .Not => e.m.bitwise(.Not, r, r, p.wordlen)
+            _ => {
+                let n = p.nodes[id].n
+                if n == 0 {
+                    let digits = p.nodes[id].text.clone()
+                    n = super_atoi(digits)
+                    if n == 0 { n = sub_atoi(digits) }
+                }
+                e.m.root(r, n)
+            }
+        }
+        check(mut p, mut e, right, right)
+        return .Some(z)
+    }
+    if op == Op.Mod && left != NONE && p.nodes[left].op == Op.Power {
+        let base = p.nodes[left].left
+        let power = p.nodes[left].right
+        let .Some(b) = solve(mut p, mut e, base) else { return .None }
+        let .Some(n) = solve(mut p, mut e, power) else { return .None }
+        let .Some(m) = solve(mut p, mut e, right) else { return .None }
+        let z = e.m.mod_pow(b, n, m)
+        check(mut p, mut e, left, right)
+        return .Some(z)
+    }
+    let a = solve(mut p, mut e, left)
+    let b = solve(mut p, mut e, right)
+    let .Some(l) = a else { return .None }
+    let .Some(r) = b else { return .None }
+    if id == p.root && p.nodes[id].typed
+        && op is .Add | .Subtract | .Multiply | .Divide | .ShiftLeft | .ShiftRight | .ShiftUright {
+        p.repeat_op = word
+        p.repeat_with = .Some(r)
+    }
+    let bits = p.wordlen
+    let z = match op {
+        .Add => {
+            if p.nodes[id].percent { percent_of(mut e, l, r, 100) } else { e.m.add(l, r) }
+        }
+        .Subtract => {
+            if p.nodes[id].percent { percent_of(mut e, l, r, -100) } else { e.m.sub(l, r) }
+        }
+        .Multiply => e.m.mul(l, r)
+        .Divide => {
+            let q = e.m.div(l, r)
+            check(mut p, mut e, right, right)
+            q
+        }
+        .Mod => e.m.modulo(l, r)
+        .Power => e.m.pow(l, r)
+        .ShiftLeft => e.m.shift(.Left, l, r, bits)
+        .ShiftRight => e.m.shift(.Right, l, r, bits)
+        .ShiftUright => e.m.shift(.Unsigned, l, r, bits)
+        .And => e.m.bitwise(.And, l, r, bits)
+        .Nand => e.m.bitwise(.Nand, l, r, bits)
+        .Or => e.m.bitwise(.Or, l, r, bits)
+        .Nor => e.m.bitwise(.Nor, l, r, bits)
+        .Xor => e.m.bitwise(.Xor, l, r, bits)
+        _ => e.m.bitwise(.Xnor, l, r, bits)
+    }
+    check(mut p, mut e, left, right)
+    .Some(z)
+}
+
+/// `l × (r + n) ÷ n`: adding (n = 100) or taking off (n = -100) `r` percent.
+priv fn percent_of(mut e: Engine, l: Num, r: Num, n: i64) -> Num needs { Mpc } {
+    let s = e.m.add_int(r, n)
+    let f = e.m.div_int(s, n)
+    e.m.mul(l, f)
+}
+
+priv fn solve_variable(mut p: Parse, mut e: Engine, id: u64) -> Option<Num> needs { Mpc } {
+    let t = p.toks[p.nodes[id].first]
+    let name = p.src[t.start..t.end].clone()
+    let raised = p.nodes[id].op == Op.VariablePower
+    let n: i64 = if raised { super_atoi(p.nodes[id].text) } else { 1 }
+    if e.variable(name) is .Some(v) {
+        if !raised { return .Some(v) }
+        let z = e.m.pow_int(v, n)
+        check(mut p, mut e, id, id)
+        return .Some(z)
+    }
+    let z = e.m.int(1)
+    let left = name.char_count()
+    for c in name.chars() {
+        let one = ""
+        one.push_char(c)
+        let .Some(v) = e.variable(one) else {
+            p.set_error(.UnknownVariable, name, t.start, t.end)
+            return .None
+        }
+        left -= 1
+        // The power belongs to the last letter only.
+        let f = if raised && left == 0 { e.m.pow_int(v, n) } else { v }
+        z = e.m.mul(z, f)
+    }
+    if raised { check(mut p, mut e, id, id) }
+    .Some(z)
+}
+
+priv fn solve_convert(mut p: Parse, mut e: Engine, id: u64) -> Option<Num> needs { Mpc, Intl } {
+    let left = p.nodes[id].left
+    let right = p.nodes[id].right
+    if left == NONE || right == NONE { return .None }
+    let from = p.toks[p.nodes[left].first]
+    let to = p.toks[p.nodes[right].first]
+    let value = p.nodes[left].left
+    let .Some(x) = solve(mut p, mut e, value) else { return .None }
+    let a = p.src[from.start..from.end].clone()
+    let b = p.src[to.start..to.end].clone()
+    match e.convert_symbols(x, a, b) {
+        .Done(z) => return .Some(z)
+        .UnknownFrom => p.set_error(.UnknownUnit, a, from.start, from.end)
+        .UnknownTo => p.set_error(.UnknownUnit, b, to.start, to.end)
+        .NoRate(row) => {
+            let at = if UNITS[row].name.eq_ignore_ascii_case(b) { to } else { from }
+            p.set_error(.UnknownRate, intl(UNITS[row].title), at.start, at.end)
+        }
+        .Failed => p.set_error(.UnknownConversion, "", 0, 0)
+    }
+    .None
+}
+
+/// Split call arguments at the semicolons outside any bracket.
+priv fn split_args(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open: i64 = 0
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '(' { open += 1 }
+        if c == ')' { open -= 1 }
+        if c == ';' && open == 0 {
+            out.push(s[from..i].trim())
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()].trim())
+    out
+}
+
+priv fn solve_call(mut p: Parse, mut e: Engine, id: u64) -> Option<Num> needs { Mpc, Intl } {
+    let left = p.nodes[id].left
+    let right = p.nodes[id].right
+    if left == NONE || right == NONE {
+        p.set_error(.UnknownFunction, "", 0, 0)
+        return .None
+    }
+    let name = p.nodes[left].text.clone()
+    let n: i64 = 1
+    if p.nodes[id].text != "" { n = super_atoi(p.nodes[id].text) }
+    if n < 0 && e.is_function("$name⁻¹") {
+        name.push("⁻¹")
+        n = -n
+    }
+    if p.nodes[right].op == Op.FnArgs && p.nodes[right].text.trim() == "" {
+        blame(mut p, fill(intl("Function “%s” is missing arguments"), name), left, left)
+        return .None
+    }
+    let args: Vec<Num> = []
+    // The arguments' place in the source, or the function's when there are none.
+    let under = if p.nodes[right].first < p.nodes[right].last { right } else { left }
+    if p.nodes[right].op == Op.FnArgs {
+        for text in split_args(p.nodes[right].text) {
+            let q = Parse.new(text, p.base, p.wordlen, p.angle)
+            q.nesting = p.nesting
+            let r = q.run(mut e)
+            if q.err == Err.None && r is .Some(v) {
+                args.push(v)
+                continue
+            }
+            blame(mut p, "", under, under)
+            p.adopt(q)
+            return .None
+        }
+    } else {
+        let .Some(v) = solve(mut p, mut e, right) else { return .None }
+        args.push(v)
+    }
+    let r = call(mut e, mut p, name, args)
+    if n != 1 && r is .Some(v) { r = .Some(e.m.pow_int(v, n)) }
+    check(mut p, mut e, under, under)
+    r
+}
+
+pub fn err_name(e: Err) -> str {
+    match e {
+        .None => "None"
+        .Invalid => "Invalid"
+        .UnknownVariable => "UnknownVariable"
+        .UnknownFunction => "UnknownFunction"
+        .UnknownConversion => "UnknownConversion"
+        .UnknownUnit => "UnknownUnit"
+        .UnknownRate => "UnknownRate"
+        .Mp => "Mp"
+    }
+}

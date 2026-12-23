@@ -1,0 +1,19 @@
+namespace calc
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Mpc, Intl } {
+        let args = std.os.args()
+        let src = args[0].clone()
+        if args.len() > 1 { src = std.text.repeat(src, std.text.parse_u64(args[1]) ?? 1) }
+        let e = Engine.new()
+        let p = Parse.new(src, 10, 32, .Degrees)
+        let r = p.run(mut e)
+        if r is .Some(x) {
+            let f = Format {}
+            std.sys.Stdio.write_out("${f.text(mut e.m, x)}\n")?
+        } else {
+            std.sys.Stdio.write_out("${err_name(p.err)}: ${p.err_text}\n")?
+        }
+        e.close()
+    }
+}

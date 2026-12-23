@@ -1,0 +1,42 @@
+namespace calc
+
+/// Translations come from GNOME Calculator's own message catalogue when the system has it.
+pub extern service Intl {
+    priv fn dgettext(domain: std.ffi.CStr, id: std.ffi.CStr) -> std.ffi.CStr = "g_dgettext";
+    priv fn dpgettext(domain: std.ffi.CStr, ctx: std.ffi.CStr, id: std.ffi.CStr) -> std.ffi.CStr = "g_dpgettext2";
+    priv fn dngettext(domain: std.ffi.CStr, one: std.ffi.CStr, many: std.ffi.CStr, n: u64) -> std.ffi.CStr = "g_dngettext";
+}
+
+/// `id` in the user's language; `id` itself when there is no translation.
+pub fn intl(id: str) -> str needs { Intl } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(id) catch { _ => return id.clone() }
+        Intl.dgettext(c"gnome-calculator", c).to_str() ?? id.clone()
+    }
+}
+
+/// `intl` for a word whose meaning needs a context.
+pub fn intl_in(context: str, id: str) -> str needs { Intl } {
+    provide { std.mem.Arena } {
+        let x = std.ffi.CStr.from_str(context) catch { _ => return id.clone() }
+        let c = std.ffi.CStr.from_str(id) catch { _ => return id.clone() }
+        Intl.dpgettext(c"gnome-calculator", x, c).to_str() ?? id.clone()
+    }
+}
+
+pub fn intl_n(one: str, many: str, n: u64) -> str needs { Intl } {
+    provide { std.mem.Arena } {
+        let a = std.ffi.CStr.from_str(one) catch { _ => return one.clone() }
+        let b = std.ffi.CStr.from_str(many) catch { _ => return many.clone() }
+        Intl.dngettext(c"gnome-calculator", a, b, n).to_str() ?? many.clone()
+    }
+}
+
+/// Fill the first `%s` or `%d` of a message.
+pub fn fill(message: str, value: str) -> str {
+    let s = message.find("%s") ?? message.len()
+    let d = message.find("%d") ?? message.len()
+    let at = if s < d { s } else { d }
+    if at == message.len() { return message.clone() }
+    "${message[0..at]}$value${message[at + 2..]}"
+}

@@ -1,0 +1,1188 @@
+namespace calc
+
+// Arbitrary-precision complex numbers on MPFR/MPC.
+//
+// `Num` is a plain handle into an `Mp` pool. Every operation allocates its result from the pool
+// and nothing is freed one by one: callers bracket work with `mark`/`release`, and released
+// cells are recycled, so a calculation settles into zero `malloc` traffic. Values that outlive a
+// calculation (the last answer, history, undo states, variables) are kept as `Kept`, an ordinary
+// owned Blood value.
+
+pub const PRECISION: i64 = 2000
+
+@derive(Copy, Eq)
+pub enum Angle { Radians, Degrees, Gradians }
+
+@derive(Copy)
+pub struct Num {
+    pub p: u64
+    /// The number was typed with a decimal point: the bit panel shows it as a float.
+    pub float: bool = false
+    /// `false` for an infinity or NaN made by toggling bits; `p` then holds the IEEE bits.
+    pub finite: bool = true
+}
+
+/// An exact, owned copy of a `Num` that needs no pool.
+pub struct Kept {
+    pub re: str = "0"
+    pub im: str = "0"
+    pub float: bool = false
+    pub finite: bool = true
+}
+
+pub struct Mp {
+    priv cells: Vec<u64> = []
+    priv used: u64 = 0
+    /// The last arithmetic error, untranslated: the interface looks it up in its catalogue.
+    pub error: str = ""
+}
+
+pub extern service Mpc {
+    priv fn g_malloc(n: u64) -> u64 = "g_malloc";
+    priv fn g_free(p: u64) = "g_free";
+    priv fn init2(z: u64, prec: i64) = "mpc_init2";
+    priv fn clear(z: u64) = "mpc_clear";
+    priv fn set(z: u64, x: u64, rnd: i32) -> i32 = "mpc_set";
+    priv fn set_si_si(z: u64, re: i64, im: i64, rnd: i32) -> i32 = "mpc_set_si_si";
+    priv fn set_ui_ui(z: u64, re: u64, im: u64, rnd: i32) -> i32 = "mpc_set_ui_ui";
+    priv fn set_d_d(z: u64, re: f64, im: f64, rnd: i32) -> i32 = "mpc_set_d_d";
+    priv fn cmp(x: u64, y: u64) -> i32 = "mpc_cmp";
+    priv fn neg(z: u64, x: u64, rnd: i32) -> i32 = "mpc_neg";
+    priv fn conj(z: u64, x: u64, rnd: i32) -> i32 = "mpc_conj";
+    priv fn abs(re: u64, x: u64, rnd: i32) -> i32 = "mpc_abs";
+    priv fn arg(re: u64, x: u64, rnd: i32) -> i32 = "mpc_arg";
+    priv fn add(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_add";
+    priv fn sub(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_sub";
+    priv fn mul(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_mul";
+    priv fn div(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_div";
+    priv fn mul_si(z: u64, x: u64, y: i64, rnd: i32) -> i32 = "mpc_mul_si";
+    priv fn add_ui(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_add_ui";
+    priv fn mul_fr(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_mul_fr";
+    priv fn ui_div(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_ui_div";
+    priv fn pow(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_pow";
+    priv fn pow_si(z: u64, x: u64, y: i64, rnd: i32) -> i32 = "mpc_pow_si";
+    priv fn pow_fr(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpc_pow_fr";
+    priv fn exp(z: u64, x: u64, rnd: i32) -> i32 = "mpc_exp";
+    priv fn log(z: u64, x: u64, rnd: i32) -> i32 = "mpc_log";
+    priv fn sin(z: u64, x: u64, rnd: i32) -> i32 = "mpc_sin";
+    priv fn cos(z: u64, x: u64, rnd: i32) -> i32 = "mpc_cos";
+    priv fn tan(z: u64, x: u64, rnd: i32) -> i32 = "mpc_tan";
+    priv fn asin(z: u64, x: u64, rnd: i32) -> i32 = "mpc_asin";
+    priv fn acos(z: u64, x: u64, rnd: i32) -> i32 = "mpc_acos";
+    priv fn atan(z: u64, x: u64, rnd: i32) -> i32 = "mpc_atan";
+    priv fn sinh(z: u64, x: u64, rnd: i32) -> i32 = "mpc_sinh";
+    priv fn cosh(z: u64, x: u64, rnd: i32) -> i32 = "mpc_cosh";
+    priv fn tanh(z: u64, x: u64, rnd: i32) -> i32 = "mpc_tanh";
+    priv fn asinh(z: u64, x: u64, rnd: i32) -> i32 = "mpc_asinh";
+    priv fn acosh(z: u64, x: u64, rnd: i32) -> i32 = "mpc_acosh";
+    priv fn atanh(z: u64, x: u64, rnd: i32) -> i32 = "mpc_atanh";
+
+    priv fn r_set(z: u64, x: u64, rnd: i32) -> i32 = "mpfr_set";
+    priv fn r_set4(z: u64, x: u64, rnd: i32, sign: i32) -> i32 = "mpfr_set4";
+    priv fn r_set_zero(z: u64, sign: i32) = "mpfr_set_zero";
+    priv fn r_set_str(z: u64, s: std.ffi.CStr, base: i32, rnd: i32) -> i32 = "mpfr_set_str";
+    priv fn r_get_str(buf: u64, mut exp: i64, base: i32, n: u64, x: u64, rnd: i32) -> std.ffi.CStr = "mpfr_get_str";
+    priv fn r_free_str(s: std.ffi.CStr) = "mpfr_free_str";
+    priv fn r_get_si(x: u64, rnd: i32) -> i64 = "mpfr_get_si";
+    priv fn r_get_ui(x: u64, rnd: i32) -> u64 = "mpfr_get_ui";
+    priv fn r_get_d(x: u64, rnd: i32) -> f64 = "mpfr_get_d";
+    priv fn r_get_flt(x: u64, rnd: i32) -> f32 = "mpfr_get_flt";
+    priv fn r_sgn(x: u64) -> i32 = "mpfr_sgn";
+    priv fn r_zero_p(x: u64) -> i32 = "mpfr_zero_p";
+    priv fn r_integer_p(x: u64) -> i32 = "mpfr_integer_p";
+    priv fn r_cmp3(x: u64, y: u64, sign: i32) -> i32 = "mpfr_cmp3";
+    priv fn r_pi(z: u64, rnd: i32) -> i32 = "mpfr_const_pi";
+    priv fn r_exp(z: u64, x: u64, rnd: i32) -> i32 = "mpfr_exp";
+    priv fn r_gamma(z: u64, x: u64, rnd: i32) -> i32 = "mpfr_gamma";
+    priv fn r_rootn(z: u64, x: u64, n: u64, rnd: i32) -> i32 = "mpfr_rootn_ui";
+    priv fn r_ui_div(z: u64, x: u64, y: u64, rnd: i32) -> i32 = "mpfr_ui_div";
+    priv fn r_div_si(z: u64, x: u64, y: i64, rnd: i32) -> i32 = "mpfr_div_si";
+    priv fn r_si_div(z: u64, x: i64, y: u64, rnd: i32) -> i32 = "mpfr_si_div";
+    priv fn r_mul_si(z: u64, x: u64, y: i64, rnd: i32) -> i32 = "mpfr_mul_si";
+    priv fn r_trunc(z: u64, x: u64) -> i32 = "mpfr_trunc";
+    priv fn r_floor(z: u64, x: u64) -> i32 = "mpfr_floor";
+    priv fn r_ceil(z: u64, x: u64) -> i32 = "mpfr_ceil";
+    priv fn r_round(z: u64, x: u64) -> i32 = "mpfr_round";
+    priv fn r_frac(z: u64, x: u64, rnd: i32) -> i32 = "mpfr_frac";
+    priv fn r_underflow() -> i32 = "mpfr_underflow_p";
+    priv fn r_overflow() -> i32 = "mpfr_overflow_p";
+    priv fn r_clear_flags() = "mpfr_clear_flags";
+    priv fn random_double() -> f64 = "g_random_double";
+}
+
+/// `mpc_t` is two consecutive `mpfr_t` of 32 bytes each: real, then imaginary.
+priv const CELL: u64 = 64
+priv fn im_part(x: Num) -> u64 { x.p + 32 }
+
+/// Marks a message for translation. The engine stays pure: it reports the English text and the
+/// interface translates it on display.
+pub fn tr(s: str) -> str { s.clone() }
+
+// ---- pool ----------------------------------------------------------------------------------
+
+pub fn Mp.new() -> Mp { Mp {} }
+
+/// Everything allocated after this point is recycled by `release`.
+pub fn Mp.mark(m: Mp) -> u64 { m.used }
+pub fn Mp.release(mut m: Mp, to: u64) { m.used = to }
+
+/// Recycle everything since `to` except `x`, which moves down to take its place.
+pub fn Mp.retain(mut m: Mp, to: u64, x: Num) -> Num needs { Mpc } {
+    if m.used == to { return x }
+    let at = m.cells[to]
+    if at != x.p {
+        for i in to..m.used {
+            if m.cells[i] == x.p {
+                m.cells[i] = at
+                m.cells[to] = x.p
+                m.used = to + 1
+                return x
+            }
+        }
+        m.used = to
+        return x
+    }
+    m.used = to + 1
+    x
+}
+
+/// Keep both `x` and `y` across a release.
+pub fn Mp.retain2(mut m: Mp, to: u64, x: Num, y: Num) needs { Mpc } {
+    let at = to
+    for want in [x.p, y.p] {
+        for i in at..m.used {
+            if m.cells[i] == want {
+                let old = m.cells[at]
+                m.cells[at] = want
+                m.cells[i] = old
+                at += 1
+                break
+            }
+        }
+    }
+    m.used = at
+}
+
+/// Free the C memory of every cell. The pool is empty and usable afterwards.
+pub fn Mp.close(mut m: Mp) needs { Mpc } {
+    for c in m.cells {
+        Mpc.clear(c)
+        Mpc.g_free(c)
+    }
+    m.cells = []
+    m.used = 0
+}
+
+/// Give back the cells a large calculation left behind.
+pub fn Mp.trim(mut m: Mp, spare: u64) needs { Mpc } {
+    let keep = m.used + spare
+    while m.cells.len() > keep {
+        let c = m.cells[m.cells.len() - 1]
+        m.cells.truncate(m.cells.len() - 1)
+        Mpc.clear(c)
+        Mpc.g_free(c)
+    }
+}
+
+priv fn cell(mut m: Mp) -> Num needs { Mpc } {
+    if m.used == m.cells.len() {
+        let c = Mpc.g_malloc(CELL)
+        Mpc.init2(c, PRECISION)
+        m.cells.push(c)
+    }
+    let p = m.cells[m.used]
+    m.used += 1
+    Num { p }
+}
+
+/// A cell whose imaginary part is zero; the caller writes the real part.
+priv fn real(mut m: Mp) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    Mpc.r_set_zero(im_part(z), 1)
+    z
+}
+
+pub fn Mp.fail_with(mut m: Mp, move why: str) -> Num needs { Mpc } {
+    m.error = why
+    m.int(0)
+}
+
+/// Turn MPFR's sticky overflow and underflow flags into an error.
+pub fn Mp.check_flags(mut m: Mp) needs { Mpc } {
+    if Mpc.r_underflow() != 0 {
+        m.error = tr("Underflow error")
+    } else if Mpc.r_overflow() != 0 {
+        m.error = tr("Overflow error")
+    }
+    Mpc.r_clear_flags()
+}
+
+pub fn Mp.reset_error(mut m: Mp) needs { Mpc } {
+    m.error = ""
+    Mpc.r_clear_flags()
+}
+
+// ---- construction --------------------------------------------------------------------------
+
+pub fn Mp.int(mut m: Mp, x: i64) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.set_si_si(z.p, x, 0, 0)
+    z
+}
+
+pub fn Mp.uint(mut m: Mp, x: u64) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.set_ui_ui(z.p, x, 0, 0)
+    z
+}
+
+pub fn Mp.gauss(mut m: Mp, re: i64, imag: i64) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.set_si_si(z.p, re, imag, 0)
+    z
+}
+
+pub fn Mp.fraction(mut m: Mp, n: i64, d: i64) -> Num needs { Mpc } {
+    let a = m.int(n)
+    let b = m.int(d)
+    m.div(a, b)
+}
+
+/// IEEE bits as typed in the bit panel; a non-finite pattern keeps its bits.
+pub fn Mp.from_f64_bits(mut m: Mp, bits: u64) -> Num needs { Mpc } {
+    let d = std.f64.from_bits(bits)
+    if !d.is_finite() {
+        let z = m.uint(bits)
+        return Num { finite: false, float: true, ..z }
+    }
+    let z = cell(mut m)
+    let _ = Mpc.set_d_d(z.p, d, 0.0, 0)
+    Num { float: true, ..z }
+}
+
+pub fn Mp.from_f32_bits(mut m: Mp, bits: u32) -> Num needs { Mpc } {
+    let f = std.f32.from_bits(bits)
+    if !f.is_finite() {
+        let z = m.uint(bits.to_u64())
+        return Num { finite: false, float: true, ..z }
+    }
+    let z = cell(mut m)
+    let _ = Mpc.set_d_d(z.p, f.to_f64(), 0.0, 0)
+    Num { float: true, ..z }
+}
+
+pub fn Mp.random(mut m: Mp) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.set_d_d(z.p, Mpc.random_double(), 0.0, 0)
+    z
+}
+
+pub fn Mp.pi(mut m: Mp) -> Num needs { Mpc } {
+    let z = real(mut m)
+    let _ = Mpc.r_pi(z.p, 0)
+    z
+}
+
+pub fn Mp.tau(mut m: Mp) -> Num needs { Mpc } {
+    let z = m.pi()
+    let _ = Mpc.r_mul_si(z.p, z.p, 2, 0)
+    z
+}
+
+pub fn Mp.euler(mut m: Mp) -> Num needs { Mpc } {
+    let z = m.int(1)
+    let _ = Mpc.r_exp(z.p, z.p, 0)
+    z
+}
+
+// ---- exact storage -------------------------------------------------------------------------
+
+/// Hex digits, trailing zeros dropped: exact at any precision and short for everyday values.
+priv fn part_text(x: u64) -> str needs { Mpc } {
+    if Mpc.r_zero_p(x) != 0 { return "0" }
+    let e: i64 = 0
+    let c = Mpc.r_get_str(0, mut e, 16, 0, x, 0)
+    let digits = c.to_str() ?? "0"
+    Mpc.r_free_str(c)
+    let end = digits.len()
+    while end > 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    let out = ""
+    let body: view str = digits[0..end]
+    if body.starts_with("-") {
+        out.push("-0.")
+        out.push(body[1..])
+    } else {
+        out.push("0.")
+        out.push(body)
+    }
+    out.push("@")
+    out.push_i64(e)
+    out
+}
+
+pub fn Num.keep(x: Num) -> Kept needs { Mpc } {
+    Kept { re: part_text(x.p), im: part_text(im_part(x)), float: x.float, finite: x.finite }
+}
+
+priv fn part_load(z: u64, s: str) needs { Mpc } {
+    if s == "0" {
+        Mpc.r_set_zero(z, 1)
+        return
+    }
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(s) ?? c"0"
+        let _ = Mpc.r_set_str(z, c, 16, 0)
+    }
+}
+
+pub fn Mp.load(mut m: Mp, k: Kept) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    part_load(z.p, k.re)
+    part_load(im_part(z), k.im)
+    Num { float: k.float, finite: k.finite, ..z }
+}
+
+// ---- queries -------------------------------------------------------------------------------
+
+pub fn Num.to_i64(x: Num) -> i64 needs { Mpc } { Mpc.r_get_si(x.p, 0) }
+pub fn Num.to_u64(x: Num) -> u64 needs { Mpc } { Mpc.r_get_ui(x.p, 0) }
+
+pub fn Num.to_f64_bits(x: Num) -> u64 needs { Mpc } {
+    if !x.finite {
+        let bits = x.to_u64()
+        if bits > 0xFFFF_FFFF { return bits }
+        return std.f64.to_bits(std.f32.from_bits(bits.to_u32()).to_f64())
+    }
+    std.f64.to_bits(Mpc.r_get_d(x.p, 0))
+}
+
+pub fn Num.to_f32_bits(x: Num) -> u32 needs { Mpc } {
+    if !x.finite {
+        let bits = x.to_u64()
+        if bits > 0xFFFF_FFFF { return std.f32.to_bits(std.f64.from_bits(bits).to_f32()) }
+        return bits.to_u32()
+    }
+    std.f32.to_bits(Mpc.r_get_flt(x.p, 0))
+}
+
+pub fn Num.is_complex(x: Num) -> bool needs { Mpc } { Mpc.r_zero_p(im_part(x)) == 0 }
+pub fn Num.is_zero(x: Num) -> bool needs { Mpc } { Mpc.r_zero_p(x.p) != 0 && !x.is_complex() }
+pub fn Num.is_negative(x: Num) -> bool needs { Mpc } { Mpc.r_sgn(x.p) < 0 }
+pub fn Num.is_integer(x: Num) -> bool needs { Mpc } { !x.is_complex() && Mpc.r_integer_p(x.p) != 0 }
+pub fn Num.is_natural(x: Num) -> bool needs { Mpc } { x.is_integer() && Mpc.r_sgn(x.p) >= 0 }
+/// Orders by the real parts.
+pub fn Num.cmp(x: Num, y: Num) -> i32 needs { Mpc } { Mpc.r_cmp3(x.p, y.p, 1) }
+pub fn Num.equals(x: Num, y: Num) -> bool needs { Mpc } { Mpc.cmp(x.p, y.p) == 0 }
+
+pub fn Mp.cmp_int(mut m: Mp, x: Num, y: i64) -> i32 needs { Mpc } {
+    let at = m.mark()
+    let c = x.cmp(m.int(y))
+    m.release(at)
+    c
+}
+
+pub fn Mp.is_float(mut m: Mp, x: Num) -> bool needs { Mpc } {
+    if x.float || Mpc.r_integer_p(x.p) == 0 { return true }
+    let at = m.mark()
+    let out = x.cmp(m.uint(std.u64.MAX)) > 0 || x.cmp(m.int(std.i64.MIN)) < 0
+    m.release(at)
+    out
+}
+
+/// `x` does not fit a word of `bits` bits.
+pub fn Mp.overflows(mut m: Mp, x: Num, bits: u64, signed: bool) -> bool needs { Mpc } {
+    let at = m.mark()
+    let over = x.cmp(m.uint(word_mask(bits))) > 0
+        || (signed && x.cmp(m.int(std.i64.MIN >> (64 - bits).to_i64())) < 0)
+    m.release(at)
+    over
+}
+
+pub fn word_mask(bits: u64) -> u64 { std.u64.MAX >> (64 - bits) }
+
+// ---- arithmetic ----------------------------------------------------------------------------
+
+pub fn Mp.neg(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.neg(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.add(mut m: Mp, x: Num, y: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.add(z.p, x.p, y.p, 0)
+    z
+}
+
+pub fn Mp.sub(mut m: Mp, x: Num, y: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.sub(z.p, x.p, y.p, 0)
+    z
+}
+
+pub fn Mp.mul(mut m: Mp, x: Num, y: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.mul(z.p, x.p, y.p, 0)
+    z
+}
+
+pub fn Mp.mul_int(mut m: Mp, x: Num, y: i64) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.mul_si(z.p, x.p, y, 0)
+    z
+}
+
+/// Overwrite `z` with `x`, in place.
+pub fn Mp.assign(mut m: Mp, z: Num, x: Num) needs { Mpc } { let _ = Mpc.set(z.p, x.p, 0) }
+
+/// `z = z × scale + digits`, in place: how a literal is read.
+pub fn Mp.shift_in(mut m: Mp, z: Num, scale: i64, digits: i64) needs { Mpc } {
+    let _ = Mpc.mul_si(z.p, z.p, scale, 0)
+    let _ = Mpc.add_ui(z.p, z.p, digits.to_u64(), 0)
+}
+
+pub fn Mp.add_int(mut m: Mp, x: Num, y: i64) -> Num needs { Mpc } {
+    let k = m.int(y)
+    m.add(x, k)
+}
+
+pub fn Mp.div(mut m: Mp, x: Num, y: Num) -> Num needs { Mpc } {
+    if y.is_zero() { return m.fail_with(tr("Division by zero is undefined")) }
+    let z = cell(mut m)
+    let _ = Mpc.div(z.p, x.p, y.p, 0)
+    z
+}
+
+pub fn Mp.div_int(mut m: Mp, x: Num, y: i64) -> Num needs { Mpc } {
+    let k = m.int(y)
+    m.div(x, k)
+}
+
+pub fn Mp.recip(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.ui_div(z.p, 1, x.p, 0)
+    z
+}
+
+pub fn Mp.abs(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = real(mut m)
+    let _ = Mpc.abs(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.sgn(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if x.is_complex() {
+        let r = m.abs(x)
+        return m.div(x, r)
+    }
+    m.int(Mpc.r_sgn(x.p).to_i64())
+}
+
+pub fn Mp.arg(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    if x.is_zero() { return m.fail_with(tr("Argument not defined for zero")) }
+    let z = real(mut m)
+    let _ = Mpc.arg(z.p, x.p, 0)
+    from_radians(mut m, z, unit)
+    // MPC answers −π for a negative real whose imaginary part is −0.
+    if !x.is_complex() && x.is_negative() { let _ = Mpc.r_set4(z.p, z.p, 0, 1) }
+    z
+}
+
+pub fn Mp.conj(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.conj(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.re(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = real(mut m)
+    let _ = Mpc.r_set(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.im(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = real(mut m)
+    let _ = Mpc.r_set(z.p, im_part(x), 0)
+    z
+}
+
+pub fn Mp.trunc(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = real(mut m)
+    let _ = Mpc.r_trunc(z.p, x.p)
+    z
+}
+
+pub fn Mp.frac(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = real(mut m)
+    let _ = Mpc.r_frac(z.p, x.p, 0)
+    z
+}
+
+/// `{x}`, which is never negative, unlike `frac`.
+pub fn Mp.frac_part(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let f = m.floor(x)
+    m.sub(x, f)
+}
+
+pub fn Mp.floor(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if x.is_complex() { return m.fail_with(tr("Floor is only defined for real numbers")) }
+    let z = real(mut m)
+    let _ = Mpc.r_floor(z.p, x.p)
+    z
+}
+
+pub fn Mp.ceil(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if x.is_complex() { return m.fail_with(tr("Ceiling is only defined for real numbers")) }
+    let z = real(mut m)
+    let _ = Mpc.r_ceil(z.p, x.p)
+    z
+}
+
+pub fn Mp.round(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if x.is_complex() { return m.fail_with(tr("Round is only defined for real numbers")) }
+    let z = real(mut m)
+    let _ = Mpc.r_round(z.p, x.p)
+    z
+}
+
+priv fn pow_refused(mut m: Mp, x: Num, neg: bool, zero: bool) -> bool needs { Mpc } {
+    if !x.is_zero() || !(neg || zero) { return false }
+    m.error = if neg {
+        tr("The power of zero is undefined for a negative exponent")
+    } else {
+        tr("Zero raised to zero is undefined")
+    }
+    true
+}
+
+pub fn Mp.pow(mut m: Mp, x: Num, y: Num) -> Num needs { Mpc } {
+    if pow_refused(mut m, x, y.is_negative(), y.is_zero()) { return m.int(0) }
+    if !x.is_complex() && !y.is_complex() && !y.is_integer() {
+        let r = m.recip(y)
+        if r.is_integer() { return m.root(x, r.to_i64()) }
+    }
+    let z = cell(mut m)
+    let _ = Mpc.pow(z.p, x.p, y.p, 0)
+    z
+}
+
+pub fn Mp.pow_int(mut m: Mp, x: Num, n: i64) -> Num needs { Mpc } {
+    if pow_refused(mut m, x, n < 0, n == 0) { return m.int(0) }
+    let z = cell(mut m)
+    let _ = Mpc.pow_si(z.p, x.p, n, 0)
+    z
+}
+
+pub fn Mp.root(mut m: Mp, x: Num, n: i64) -> Num needs { Mpc } {
+    if n == 0 { return m.fail_with(tr("The zeroth root of a number is undefined")) }
+    let z = cell(mut m)
+    let p: u64 = if n < 0 { (-(n + 1)).to_u64() + 1 } else { n.to_u64() }
+    if n < 0 {
+        let _ = Mpc.ui_div(z.p, 1, x.p, 0)
+    } else {
+        let _ = Mpc.set(z.p, x.p, 0)
+    }
+    if !x.is_complex() && (!x.is_negative() || p % 2 == 1) {
+        let _ = Mpc.r_rootn(z.p, z.p, p, 0)
+        Mpc.r_set_zero(im_part(z), 1)
+    } else {
+        let e = m.uint(p)
+        let _ = Mpc.r_ui_div(e.p, 1, e.p, 0)
+        let _ = Mpc.pow_fr(z.p, z.p, e.p, 0)
+    }
+    z
+}
+
+pub fn Mp.sqrt(mut m: Mp, x: Num) -> Num needs { Mpc } { m.root(x, 2) }
+
+pub fn Mp.exp(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.exp(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.ln(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if x.is_zero() { return m.fail_with(tr("Logarithm of zero is undefined")) }
+    let z = cell(mut m)
+    let _ = Mpc.log(z.p, x.p, 0)
+    if !x.is_complex() && x.is_negative() { let _ = Mpc.r_set4(im_part(z), im_part(z), 0, 1) }
+    z
+}
+
+pub fn Mp.log(mut m: Mp, x: Num, base: Num) -> Num needs { Mpc } {
+    if x.is_zero() { return m.fail_with(tr("Logarithm of zero is undefined")) }
+    let one = m.int(1)
+    if base.is_zero() || base.equals(one) {
+        return m.fail_with(tr("Logarithm with base 0 or 1 is undefined"))
+    }
+    let a = m.ln(x)
+    let b = m.ln(base)
+    m.div(a, b)
+}
+
+pub fn Mp.factorial(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if x.is_zero() { return m.int(1) }
+    if x.is_complex() { return m.fail_with(tr("Factorial of complex numbers is not supported")) }
+    if x.is_negative() && x.is_integer() {
+        return m.fail_with(tr("Factorial is undefined for negative integers"))
+    }
+    let t = m.add_int(x, 1)
+    let z = real(mut m)
+    let _ = Mpc.r_gamma(z.p, t.p, 0)
+    z
+}
+
+pub fn Mp.modulo(mut m: Mp, x: Num, y: Num) -> Num needs { Mpc } {
+    if x.is_complex() || y.is_complex() {
+        return m.fail_with(tr("Modulus division is only defined for real numbers"))
+    }
+    let q = m.div(x, y)
+    let whole = m.floor(q)
+    let back = m.mul(whole, y)
+    let z = m.sub(x, back)
+    let zs = Mpc.r_sgn(z.p)
+    let ys = Mpc.r_sgn(y.p)
+    if (ys < 0 && zs > 0) || (ys > 0 && zs < 0) { return m.add(z, y) }
+    z
+}
+
+pub fn Mp.mod_pow(mut m: Mp, x: Num, e: Num, p: Num) -> Num needs { Mpc } {
+    let base = if e.is_negative() { m.recip(x) } else { x }
+    let left = m.abs(e)
+    let ans = m.int(1)
+    // Three live values per round; copy them into fixed cells so the loop allocates nothing.
+    let b = cell(mut m)
+    let _ = Mpc.set(b.p, base.p, 0)
+    let at = m.mark()
+    while !left.is_zero() {
+        let two = m.int(2)
+        let odd = !m.modulo(left, two).is_zero()
+        if odd {
+            let t = m.mul(ans, b)
+            let r = m.modulo(t, p)
+            let _ = Mpc.set(ans.p, r.p, 0)
+        }
+        let sq = m.mul(b, b)
+        let r = m.modulo(sq, p)
+        let _ = Mpc.set(b.p, r.p, 0)
+        let half = m.div_int(left, 2)
+        let _ = Mpc.r_floor(left.p, half.p)
+        m.release(at)
+        if m.error != "" { return ans }
+    }
+    m.modulo(ans, p)
+}
+
+// ---- trigonometry --------------------------------------------------------------------------
+
+priv fn half_turn(unit: Angle) -> i64 {
+    match unit {
+        .Radians => 0
+        .Degrees => 180
+        .Gradians => 200
+    }
+}
+
+priv fn from_radians(mut m: Mp, z: Num, unit: Angle) needs { Mpc } {
+    if unit == Angle.Radians { return }
+    let s = m.pi()
+    let _ = Mpc.r_si_div(s.p, half_turn(unit), s.p, 0)
+    let _ = Mpc.mul_fr(z.p, z.p, s.p, 0)
+}
+
+/// `x` in radians, in a fresh cell; complex arguments are always taken as radians.
+priv fn radians(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.set(z.p, x.p, 0)
+    if x.is_complex() || unit == Angle.Radians { return z }
+    let s = m.pi()
+    let _ = Mpc.r_div_si(s.p, s.p, half_turn(unit), 0)
+    let _ = Mpc.mul_fr(z.p, z.p, s.p, 0)
+    z
+}
+
+/// `x` is a whole number of half turns.
+priv fn is_half_turns(mut m: Mp, x: Num, unit: Angle) -> bool needs { Mpc } {
+    if x.is_complex() { return false }
+    if unit != Angle.Radians { return m.div_int(x, half_turn(unit)).is_integer() }
+    let pi = m.pi()
+    let q = m.div(x, pi)
+    if q.is_integer() { return true }
+    let two = m.int(2)
+    let tiny = m.pow_int(two, -PRECISION)
+    let scaled = m.mul(x, tiny)
+    let eps = m.abs(scaled)
+    let near = m.round(q)
+    let off = m.sub(q, near)
+    m.abs(off).cmp(eps) < 0
+}
+
+priv fn is_quarter(mut m: Mp, x: Num, unit: Angle) -> bool needs { Mpc } {
+    let q = if unit == Angle.Radians {
+        let pi = m.pi()
+        m.div_int(pi, 2)
+    } else {
+        m.int(half_turn(unit) / 2)
+    }
+    let d = m.sub(x, q)
+    is_half_turns(mut m, d, unit)
+}
+
+pub fn Mp.sin(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    if is_half_turns(mut m, x, unit) { return m.int(0) }
+    let z = radians(mut m, x, unit)
+    let _ = Mpc.sin(z.p, z.p, 0)
+    z
+}
+
+pub fn Mp.cos(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    if is_quarter(mut m, x, unit) { return m.int(0) }
+    let z = radians(mut m, x, unit)
+    let _ = Mpc.cos(z.p, z.p, 0)
+    z
+}
+
+pub fn Mp.tan(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    if is_half_turns(mut m, x, unit) { return m.int(0) }
+    if is_quarter(mut m, x, unit) {
+        return m.fail_with(tr("Tangent is undefined for angles that are multiples of π (180°) from π∕2 (90°)"))
+    }
+    let z = radians(mut m, x, unit)
+    let _ = Mpc.tan(z.p, z.p, 0)
+    z
+}
+
+priv fn outside_unit(mut m: Mp, x: Num) -> bool needs { Mpc } {
+    !x.is_complex() && (m.cmp_int(x, 1) > 0 || m.cmp_int(x, -1) < 0)
+}
+
+pub fn Mp.asin(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    if outside_unit(mut m, x) { return m.fail_with(tr("Inverse sine is undefined for values outside [-1, 1]")) }
+    let z = cell(mut m)
+    let _ = Mpc.asin(z.p, x.p, 0)
+    if !z.is_complex() { from_radians(mut m, z, unit) }
+    z
+}
+
+pub fn Mp.acos(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    if outside_unit(mut m, x) { return m.fail_with(tr("Inverse cosine is undefined for values outside [-1, 1]")) }
+    let z = cell(mut m)
+    let _ = Mpc.acos(z.p, x.p, 0)
+    if !z.is_complex() { from_radians(mut m, z, unit) }
+    z
+}
+
+pub fn Mp.atan(mut m: Mp, x: Num, unit: Angle) -> Num needs { Mpc } {
+    let i = m.gauss(0, 1)
+    let j = m.gauss(0, -1)
+    if x.equals(i) || x.equals(j) {
+        return m.fail_with(tr("Inverse tangent is undefined for values i and -i"))
+    }
+    let z = cell(mut m)
+    let _ = Mpc.atan(z.p, x.p, 0)
+    if !z.is_complex() { from_radians(mut m, z, unit) }
+    z
+}
+
+pub fn Mp.sinh(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.sinh(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.cosh(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.cosh(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.tanh(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.tanh(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.asinh(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    let z = cell(mut m)
+    let _ = Mpc.asinh(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.acosh(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if !x.is_complex() && m.cmp_int(x, 1) < 0 {
+        return m.fail_with(tr("Inverse hyperbolic cosine is undefined for values less than one"))
+    }
+    let z = cell(mut m)
+    let _ = Mpc.acosh(z.p, x.p, 0)
+    z
+}
+
+pub fn Mp.atanh(mut m: Mp, x: Num) -> Num needs { Mpc } {
+    if !x.is_complex() && (m.cmp_int(x, 1) >= 0 || m.cmp_int(x, -1) <= 0) {
+        return m.fail_with(tr("Inverse hyperbolic tangent is undefined for values outside [-1, 1]"))
+    }
+    let z = cell(mut m)
+    let _ = Mpc.atanh(z.p, x.p, 0)
+    z
+}
+
+// ---- bits ----------------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum BitOp { And, Nand, Or, Nor, Xor, Xnor, Not }
+
+priv fn bit_refusal(op: BitOp) -> str {
+    match op {
+        .And => tr("Bitwise AND is only defined for non-negative integers")
+        .Nand => tr("Bitwise NAND is only defined for non-negative integers")
+        .Or => tr("Bitwise OR is only defined for non-negative integers")
+        .Nor => tr("Bitwise NOR is only defined for non-negative integers")
+        .Xor => tr("Bitwise XOR is only defined for non-negative integers")
+        .Xnor => tr("Bitwise XNOR is only defined for non-negative integers")
+        .Not => tr("Bitwise NOT is only defined for non-negative integers")
+    }
+}
+
+/// Numbers of any size work: they are combined 32 bits at a time.
+pub fn Mp.bitwise(mut m: Mp, op: BitOp, x: Num, y: Num, bits: u64) -> Num needs { Mpc } {
+    if !x.is_natural() || !y.is_natural() { return m.fail_with(bit_refusal(op)) }
+    let inverts = op == BitOp.Nand || op == BitOp.Nor || op == BitOp.Xnor || op == BitOp.Not
+    if inverts {
+        if m.overflows(x, bits, false) || m.overflows(y, bits, false) {
+            return m.fail_with(tr("Overflow. Try a bigger word size"))
+        }
+        let a = x.to_u64()
+        let b = y.to_u64()
+        let r = match op {
+            .Nand => a & b
+            .Nor => a | b
+            .Xnor => a ^ b
+            _ => a
+        }
+        return m.uint((~r) & word_mask(bits))
+    }
+    let z = m.int(0)
+    let a = m.trunc(x)
+    let b = m.trunc(y)
+    let scale = m.int(1)
+    let at = m.mark()
+    while !a.is_zero() || !b.is_zero() {
+        let lo_a = take_word(mut m, a)
+        let lo_b = take_word(mut m, b)
+        let r = match op {
+            .And => lo_a & lo_b
+            .Or => lo_a | lo_b
+            _ => lo_a ^ lo_b
+        }
+        let part = m.mul_int(scale, r.to_i64())
+        let _ = Mpc.add(z.p, z.p, part.p, 0)
+        let _ = Mpc.mul_si(scale.p, scale.p, 0x1_0000_0000, 0)
+        m.release(at)
+    }
+    z
+}
+
+/// Take the low 32 bits off `x`, which shrinks in place.
+priv fn take_word(mut m: Mp, x: Num) -> u64 needs { Mpc } {
+    let q = m.div_int(x, 0x1_0000_0000)
+    let whole = m.floor(q)
+    let back = m.mul_int(whole, 0x1_0000_0000)
+    let low = m.sub(x, back).to_u64()
+    let _ = Mpc.set(x.p, whole.p, 0)
+    low
+}
+
+@derive(Copy, Eq)
+pub enum Shift { Left, Right, Unsigned }
+
+pub fn Mp.shift(mut m: Mp, how: Shift, x: Num, count: Num, bits: u64) -> Num needs { Mpc } {
+    if !x.is_integer() || !count.is_integer() {
+        return m.fail_with(tr("Shift is only possible on integers"))
+    }
+    if m.overflows(x, bits, true) { return m.fail_with(tr("Overflow. Try a bigger word size")) }
+    let word = m.uint(bits)
+    let n = m.modulo(count, word).to_u64()
+    let neg = x.is_negative()
+    let v: u64 = if neg { x.to_i64().to_u64() } else { x.to_u64() }
+    match how {
+        .Left => {
+            v = v << n
+            if bits != 64 {
+                if neg && (v >> (bits - 1)) & 1 != 0 {
+                    v = v | (std.u64.MAX << bits)
+                } else {
+                    v = v & word_mask(bits)
+                }
+            }
+            if neg { m.int(v.to_i64()) } else { m.uint(v) }
+        }
+        .Right => if neg { m.int(v.to_i64() >> n.to_i64()) } else { m.uint(v >> n) }
+        .Unsigned => {
+            if neg { v = v & word_mask(bits) }
+            m.uint(v >> n)
+        }
+    }
+}
+
+pub fn Mp.twos(mut m: Mp, x: Num, bits: u64) -> Num needs { Mpc } {
+    if !x.is_natural() { return m.fail_with(tr("Two’s complement is only defined for non-negative integers")) }
+    let n = m.bitwise(.Not, x, x, bits)
+    m.add_int(n, 1)
+}
+
+pub fn Mp.bswap(mut m: Mp, x: Num, bits: u64) -> Num needs { Mpc } {
+    if !x.is_integer() { return m.fail_with(tr("Swap endianness is only possible on integers")) }
+    if m.overflows(x, bits, true) { return m.fail_with(tr("Overflow. Try a bigger word size")) }
+    let neg = x.is_negative()
+    let v: u64 = if neg { x.to_i64().to_u64() } else { x.to_u64() }
+    let r = v.swap_bytes() >> (64 - bits)
+    if !neg { return m.uint(r) }
+    if bits != 64 && (r >> (bits - 1)) & 1 != 0 { r = r | (std.u64.MAX << bits) }
+    m.int(r.to_i64())
+}
+
+// ---- integers ------------------------------------------------------------------------------
+
+pub fn Mp.permutation(mut m: Mp, n: Num, r: Num) -> Num needs { Mpc } {
+    if !n.is_natural() || !r.is_natural() {
+        return m.fail_with(tr("Permutation is only defined for non-negative integers"))
+    }
+    if n.cmp(r) < 0 { return m.fail_with(tr("Permutation is undefined if n is less than r")) }
+    if r.is_zero() { return m.int(1) }
+    let top = n.to_i64()
+    let z = m.trunc(n)
+    let i = top - r.to_i64() + 1
+    while i < top {
+        let _ = Mpc.mul_si(z.p, z.p, i, 0)
+        i += 1
+    }
+    z
+}
+
+pub fn Mp.combination(mut m: Mp, n: Num, r: Num) -> Num needs { Mpc } {
+    if !n.is_natural() || !r.is_natural() {
+        return m.fail_with(tr("Combination is only defined for non-negative integers"))
+    }
+    if n.cmp(r) < 0 { return m.fail_with(tr("Combination is undefined if n is less than r")) }
+    let half = m.div_int(n, 2)
+    let small = if r.cmp(half) <= 0 { r } else { m.sub(n, r) }
+    let p = m.permutation(n, small)
+    let f = m.factorial(small)
+    m.div(p, f)
+}
+
+priv fn gcd2(mut m: Mp, x: Num, y: Num) -> Num needs { Mpc } {
+    let a = x
+    let b = y
+    while !b.is_zero() {
+        let r = m.modulo(a, b)
+        a = b
+        b = r
+    }
+    a
+}
+
+pub fn Mp.gcd(mut m: Mp, xs: Vec<Num>) -> Num needs { Mpc } {
+    for x in xs {
+        if !x.is_integer() { return m.fail_with(tr("Greatest common divisor is only defined for integers")) }
+    }
+    let z = xs[0]
+    for i in 1..xs.len() { z = gcd2(mut m, z, xs[i]) }
+    m.abs(z)
+}
+
+pub fn Mp.lcm(mut m: Mp, xs: Vec<Num>) -> Num needs { Mpc } {
+    for x in xs {
+        if !x.is_integer() { return m.fail_with(tr("Least common multiple is only defined for integers")) }
+    }
+    let z = xs[0]
+    for i in 1..xs.len() {
+        if z.is_zero() || xs[i].is_zero() {
+            z = m.int(0)
+        } else {
+            let g = gcd2(mut m, z, xs[i])
+            let q = m.div(z, g)
+            z = m.mul(q, xs[i])
+        }
+    }
+    m.abs(z)
+}
+
+pub fn Mp.sum(mut m: Mp, xs: Vec<Num>) -> Num needs { Mpc } {
+    let z = m.int(0)
+    for x in xs { let _ = Mpc.add(z.p, z.p, x.p, 0) }
+    z
+}
+
+pub fn Mp.sum_squares(mut m: Mp, xs: Vec<Num>) -> Num needs { Mpc } {
+    let z = m.int(0)
+    for x in xs {
+        let q = m.pow_int(x, 2)
+        let _ = Mpc.add(z.p, z.p, q.p, 0)
+    }
+    z
+}
+
+pub fn Mp.variance(mut m: Mp, xs: Vec<Num>, sample: bool) -> Num needs { Mpc } {
+    let n = xs.len().to_i64()
+    let total = m.sum(xs)
+    let mean = m.div_int(total, n)
+    let z = m.int(0)
+    for x in xs {
+        let d = m.sub(x, mean)
+        let a = m.abs(d)
+        let q = m.mul(a, a)
+        let _ = Mpc.add(z.p, z.p, q.p, 0)
+    }
+    m.div_int(z, if sample { n - 1 } else { n })
+}
+
+pub fn Mp.median(mut m: Mp, xs: Vec<Num>) -> Num needs { Mpc } {
+    for x in xs {
+        if x.is_complex() { return m.fail_with(tr("Median is only defined for real numbers")) }
+    }
+    let v = xs.clone()
+    for i in 1..v.len() {
+        let j = i
+        while j > 0 && v[j].cmp(v[j - 1]) < 0 {
+            let t = v[j]
+            v[j] = v[j - 1]
+            v[j - 1] = t
+            j -= 1
+        }
+    }
+    let mid = v.len() / 2
+    if v.len() % 2 != 0 { return v[mid] }
+    let s = m.add(v[mid], v[mid - 1])
+    m.div_int(s, 2)
+}
+
+pub fn Mp.extreme(mut m: Mp, xs: Vec<Num>, sign: i32) -> Num needs { Mpc } {
+    let z = xs[0]
+    for x in xs {
+        if x.is_complex() {
+            return m.fail_with(if sign < 0 {
+                tr("Minimum value is only defined for real numbers")
+            } else {
+                tr("Maximum value is only defined for real numbers")
+            })
+        }
+        if x.cmp(z) * sign > 0 { z = x }
+    }
+    z
+}
+
+// ---- factorization -------------------------------------------------------------------------
+
+
+priv fn mul_mod(a: u64, b: u64, n: u64) -> u64 {
+    let (_, r) = std.u64.div_rem_wide(std.u64.mul_wide(a % n, b % n), n) catch { _ => return 0 }
+    r
+}
+
+priv fn pow_mod(b: u64, e: u64, n: u64) -> u64 {
+    let r: u64 = 1
+    let x = b % n
+    let k = e
+    while k > 0 {
+        if k & 1 == 1 { r = mul_mod(r, x, n) }
+        x = mul_mod(x, x, n)
+        k = k >> 1
+    }
+    r
+}
+
+/// Deterministic Miller–Rabin for 64-bit integers.
+pub fn is_prime_u64(n: u64) -> bool {
+    let bases: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+    if n < 2 { return false }
+    for b in bases {
+        if n % b == 0 { return n == b }
+    }
+    let d = n - 1
+    let s: u64 = 0
+    while d & 1 == 0 {
+        d = d >> 1
+        s += 1
+    }
+    for b in bases {
+        let x = pow_mod(b, d, n)
+        if x == 1 || x == n - 1 { continue }
+        let composite = true
+        for _ in 1..s {
+            x = mul_mod(x, x, n)
+            if x == n - 1 {
+                composite = false
+                break
+            }
+        }
+        if composite { return false }
+    }
+    true
+}
+
+priv fn gcd_u64(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+/// A proper divisor of the odd composite `n`, by Pollard's rho: at most some 2¹⁶ steps for a
+/// 64-bit number, where trial division could need 2³¹.
+priv fn divisor_of(n: u64) -> u64 {
+    let c: u64 = 1
+    loop {
+        let slow: u64 = 2
+        let fast: u64 = 2
+        let d: u64 = 1
+        while d == 1 {
+            slow = step(slow, c, n)
+            fast = step(step(fast, c, n), c, n)
+            d = gcd_u64(if slow > fast { slow - fast } else { fast - slow }, n)
+        }
+        if d != n { return d }
+        c += 1
+    }
+}
+
+/// `x² + c mod n`.
+priv fn step(x: u64, c: u64, n: u64) -> u64 {
+    let s = mul_mod(x, x, n)
+    if s >= n - c { s - (n - c) } else { s + c }
+}
+
+/// Prime factors of `n`, smallest first.
+pub fn factor_u64(n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if n < 2 {
+        out.push(n)
+        return out
+    }
+    let left = n
+    let d: u64 = 2
+    while d < 100 {
+        while left % d == 0 {
+            out.push(d)
+            left /= d
+        }
+        d += 1
+    }
+    let pending: Vec<u64> = []
+    if left > 1 { pending.push(left) }
+    while (try pending.pop()).ok() is .Some(x) {
+        if is_prime_u64(x) {
+            out.push(x)
+        } else {
+            let f = divisor_of(x)
+            pending.push(f)
+            pending.push(x / f)
+        }
+    }
+    out.sort()
+    out
+}

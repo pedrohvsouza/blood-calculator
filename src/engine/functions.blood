@@ -1,0 +1,282 @@
+namespace calc
+
+pub struct Builtin {
+    pub category: str
+    pub name: str
+    pub title: str
+    pub args: str = "x"
+}
+
+/// In menu order. The last six are other spellings, kept out of the menu by an empty category.
+pub const BUILTINS: [Builtin; 51] = [
+    Builtin { category: "Trigonometry", name: "sin", title: "Sine" },
+    Builtin { category: "Trigonometry", name: "cos", title: "Cosine" },
+    Builtin { category: "Trigonometry", name: "tan", title: "Tangent" },
+    Builtin { category: "Trigonometry", name: "sin⁻¹", title: "Inverse Sine" },
+    Builtin { category: "Trigonometry", name: "cos⁻¹", title: "Inverse Cosine" },
+    Builtin { category: "Trigonometry", name: "tan⁻¹", title: "Inverse Tangent" },
+    Builtin { category: "Trigonometry", name: "sinh", title: "Hyperbolic Sine" },
+    Builtin { category: "Trigonometry", name: "cosh", title: "Hyperbolic Cosine" },
+    Builtin { category: "Trigonometry", name: "tanh", title: "Hyperbolic Tangent" },
+    Builtin { category: "Trigonometry", name: "sinh⁻¹", title: "Inverse Hyperbolic Sine" },
+    Builtin { category: "Trigonometry", name: "cosh⁻¹", title: "Inverse Hyperbolic Cosine" },
+    Builtin { category: "Trigonometry", name: "tanh⁻¹", title: "Inverse Hyperbolic Tangent" },
+    Builtin { category: "Complex", name: "conj", title: "Complex Conjugate" },
+    Builtin { category: "Complex", name: "arg", title: "Complex Argument" },
+    Builtin { category: "Complex", name: "re", title: "Real Component" },
+    Builtin { category: "Complex", name: "im", title: "Imaginary Component" },
+    Builtin { category: "Programming", name: "twos", title: "Two’s Complement" },
+    Builtin { category: "Programming", name: "bswap", title: "Swap Endianness" },
+    Builtin { category: "Programming", name: "mod", title: "Modulus Divide", args: "x;y" },
+    Builtin { category: "Programming", name: "modexp", title: "Modular Exponentiation", args: "x;y;p" },
+    Builtin { category: "Rounding", name: "round", title: "Round" },
+    Builtin { category: "Rounding", name: "floor", title: "Floor" },
+    Builtin { category: "Rounding", name: "ceil", title: "Ceiling" },
+    Builtin { category: "Rounding", name: "int", title: "Integer Component" },
+    Builtin { category: "Rounding", name: "frac", title: "Fractional Component" },
+    Builtin { category: "Statistics", name: "sum", title: "Sum", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "sumsq", title: "Sum of Squares", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "average", title: "Average", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "median", title: "Median", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "min", title: "Minimum Value", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "max", title: "Maximum Value", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "stdev", title: "Sample Standard Deviation", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "stdevp", title: "Population Standard Deviation", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "var", title: "Sample Variance", args: "x₁;x₂;…" },
+    Builtin { category: "Statistics", name: "varp", title: "Population Variance", args: "x₁;x₂;…" },
+    Builtin { category: "Sundry", name: "log", title: "Logarithm", args: "x;[y]" },
+    Builtin { category: "Sundry", name: "ln", title: "Natural Logarithm" },
+    Builtin { category: "Sundry", name: "sqrt", title: "Square Root" },
+    Builtin { category: "Sundry", name: "abs", title: "Absolute Value" },
+    Builtin { category: "Sundry", name: "sgn", title: "Signum" },
+    Builtin { category: "Sundry", name: "ncr", title: "Combination", args: "n;r" },
+    Builtin { category: "Sundry", name: "npr", title: "Permutation", args: "n;r" },
+    Builtin { category: "Sundry", name: "gcd", title: "Greatest Common Divisor", args: "x₁;x₂;…" },
+    Builtin { category: "Sundry", name: "lcm", title: "Least Common Multiple", args: "x₁;x₂;…" },
+    Builtin { category: "Sundry", name: "cmp", title: "Comparison (Kronecker Delta)", args: "x;y" },
+    Builtin { category: "", name: "asin", title: "Inverse Sine" },
+    Builtin { category: "", name: "acos", title: "Inverse Cosine" },
+    Builtin { category: "", name: "atan", title: "Inverse Tangent" },
+    Builtin { category: "", name: "asinh", title: "Inverse Hyperbolic Sine" },
+    Builtin { category: "", name: "acosh", title: "Inverse Hyperbolic Cosine" },
+    Builtin { category: "", name: "atanh", title: "Inverse Hyperbolic Tangent" },
+]
+
+/// Nested calls deeper than this are a function that calls itself.
+priv const MAX_CALLS: u64 = 64
+
+pub fn Engine.install_builtins(mut e: Engine) {
+    for i in 0..BUILTINS.len() {
+        e.funcs.push(Func {
+            name: BUILTINS[i].name.clone(),
+            title: BUILTINS[i].title.clone(),
+            args: BUILTINS[i].args.split(";"),
+        })
+    }
+}
+
+/// Exact spelling first, then lower case.
+priv fn find_func(e: Engine, name: str) -> Option<u64> {
+    for i in 0..e.funcs.len() {
+        if e.funcs[i].name == name { return .Some(i) }
+    }
+    let low = std.text.lower(name)
+    if low == name { return .None }
+    for i in 0..e.funcs.len() {
+        if e.funcs[i].name == low { return .Some(i) }
+    }
+    .None
+}
+
+/// The base in `log₂`; -1 when `name` is not a logarithm of that form.
+priv fn log_base(name: str) -> i64 {
+    let low = std.text.lower(name)
+    if !low.starts_with("log") { return -1 }
+    sub_atoi(low[3..])
+}
+
+pub fn Engine.is_function(e: Engine, name: str) -> bool {
+    log_base(name) >= 0 || find_func(e, name) is .Some(_)
+}
+
+pub fn Engine.delete_function(mut e: Engine, name: str) {
+    e.funcs.retain({ f => !(f.custom && f.name == name) })
+    e.funcs_changed = true
+}
+
+/// Read `name(a;b)=body@title`.
+pub fn Func.parse(line: str) -> Option<Func> {
+    let head = line.split_once("=") catch { _ => return .None }
+    let left = head.before.split_once("(") catch { _ => return .None }
+    let body = head.after.trim()
+    let title = ""
+    if body.contains("@") {
+        let cut = body.split_once("@") catch { _ => return .None }
+        title = cut.after.trim()
+        body = cut.before.trim()
+    }
+    let args: Vec<str> = []
+    for a in left.after.replace(")", "").trim().split(";") { args.push(a.clone()) }
+    .Some(Func { name: left.before.trim(), title, args, body, custom: true })
+}
+
+pub fn Func.line(f: Func) -> str {
+    "${f.name}(${std.text.join(f.args, ";")})=${f.body}@${f.title}\n"
+}
+
+/// A custom function may replace another custom function, never a built-in one.
+pub fn Engine.add_function(mut e: Engine, move f: Func) -> bool {
+    if find_func(e, f.name) is .Some(i) {
+        if !e.funcs[i].custom { return false }
+        e.funcs[i] = f
+    } else {
+        e.funcs.push(f)
+    }
+    e.funcs_changed = true
+    true
+}
+
+priv fn is_word(s: str) -> bool {
+    for c in s.chars() {
+        if !std.text.is_alphabetic(c) { return false }
+    }
+    true
+}
+
+/// `f(x;y) = …`, as typed. `p` receives the reason when the definition is refused.
+priv fn define(mut e: Engine, mut p: Parse, name: str, args: str, body: str) -> bool needs { Mpc, Intl } {
+    let .Some(f) = Func.parse("$name($args)=$body") else {
+        p.set_error(.Invalid, "", 0, 0)
+        return false
+    }
+    let ok = is_word(f.name)
+    for a in f.args { ok = ok && is_word(a) }
+    if ok {
+        e.frames.push(Frame { names: f.args.clone(), values: [] })
+        let q = Parse.new(f.body, p.base, p.wordlen, p.angle)
+        ok = q.build(mut e)
+        let _ = e.frames.pop() ?? Frame { names: [], values: [] }
+    }
+    if !ok {
+        p.set_error(.Invalid, "", 0, 0)
+        return false
+    }
+    e.add_function(f)
+}
+
+priv fn call(mut e: Engine, mut p: Parse, wanted: str, move args: Vec<Num>) -> Option<Num> needs { Mpc, Intl } {
+    let name = wanted.clone()
+    let base = log_base(name)
+    if base >= 0 && name.len() > 3 {
+        if args.len() > 1 {
+            e.m.error = fill(intl("Function “%s” takes 1 argument"), name)
+            return .None
+        }
+        args.push(e.m.int(base))
+        name = "log"
+    }
+    let .Some(at) = find_func(e, name) else {
+        p.set_error(.UnknownFunction, "", 0, 0)
+        return .None
+    }
+    let low = std.text.lower(name)
+    let want = e.funcs[at].args.len()
+    if low == "log" {
+        if args.len() > 2 {
+            e.m.error = fill(intl("Function “%s” takes 1 or 2 arguments"), name)
+            return .None
+        }
+    } else if low == "stdev" || low == "var" {
+        if args.len() == 1 {
+            e.m.error = fill(intl("Function “%s” takes at least 2 arguments"), name)
+            return .None
+        }
+    } else if args.len() != want && want != 0 && e.funcs[at].args[want - 1] != "…" {
+        let text = intl_n("Function “%s” takes %d argument", "Function “%s” takes %d arguments", want)
+        e.m.error = fill(fill(text, name), "$want")
+        return .None
+    }
+    if !e.funcs[at].custom { return builtin(mut e, p, low, args) }
+    if e.frames.len() >= MAX_CALLS {
+        p.set_error(.Invalid, "", 0, 0)
+        return .None
+    }
+    let body = e.funcs[at].body.clone()
+    let names = e.funcs[at].args.clone()
+    e.frames.push(Frame { names, values: args })
+    let q = Parse.new(body, p.base, p.wordlen, p.angle)
+    q.nesting = p.nesting
+    let r = q.run(mut e)
+    let _ = e.frames.pop() ?? Frame { names: [], values: [] }
+    if q.err == Err.None { return r }
+    p.adopt(q)
+    .None
+}
+
+priv fn builtin(mut e: Engine, p: Parse, name: str, args: Vec<Num>) -> Option<Num> needs { Mpc } {
+    let x = args[0]
+    let a = p.angle
+    let bits = p.wordlen
+    let n = args.len()
+    let z = match name {
+        "sin" => e.m.sin(x, a)
+        "cos" => e.m.cos(x, a)
+        "tan" => e.m.tan(x, a)
+        "sin⁻¹" | "asin" => e.m.asin(x, a)
+        "cos⁻¹" | "acos" => e.m.acos(x, a)
+        "tan⁻¹" | "atan" => e.m.atan(x, a)
+        "sinh" => e.m.sinh(x)
+        "cosh" => e.m.cosh(x)
+        "tanh" => e.m.tanh(x)
+        "sinh⁻¹" | "asinh" => e.m.asinh(x)
+        "cosh⁻¹" | "acosh" => e.m.acosh(x)
+        "tanh⁻¹" | "atanh" => e.m.atanh(x)
+        "conj" => e.m.conj(x)
+        "arg" => e.m.arg(x, a)
+        "re" => e.m.re(x)
+        "im" => e.m.im(x)
+        "twos" => e.m.twos(x, bits)
+        "bswap" => e.m.bswap(x, bits)
+        "mod" => e.m.modulo(x, args[1])
+        "modexp" => e.m.mod_pow(x, args[1], args[2])
+        "round" => e.m.round(x)
+        "floor" => e.m.floor(x)
+        "ceil" => e.m.ceil(x)
+        "int" => e.m.trunc(x)
+        "frac" => e.m.frac(x)
+        "sum" => e.m.sum(args)
+        "sumsq" => e.m.sum_squares(args)
+        "average" => {
+            let s = e.m.sum(args)
+            e.m.div_int(s, n.to_i64())
+        }
+        "median" => e.m.median(args)
+        "min" => e.m.extreme(args, -1)
+        "max" => e.m.extreme(args, 1)
+        "stdev" => {
+            let v = e.m.variance(args, true)
+            e.m.sqrt(v)
+        }
+        "stdevp" => {
+            let v = e.m.variance(args, false)
+            e.m.sqrt(v)
+        }
+        "var" => e.m.variance(args, true)
+        "varp" => e.m.variance(args, false)
+        "log" => {
+            let b = if n > 1 { args[1] } else { e.m.int(10) }
+            e.m.log(x, b)
+        }
+        "ln" => e.m.ln(x)
+        "sqrt" => e.m.sqrt(x)
+        "abs" => e.m.abs(x)
+        "sgn" => e.m.sgn(x)
+        "ncr" => e.m.combination(x, args[1])
+        "npr" => e.m.permutation(x, args[1])
+        "gcd" => e.m.gcd(args)
+        "lcm" => e.m.lcm(args)
+        "cmp" => e.m.int(if x.equals(args[1]) { 1 } else { 0 })
+        _ => return .None
+    }
+    .Some(z)
+}

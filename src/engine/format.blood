@@ -1,0 +1,285 @@
+namespace calc
+
+@derive(Copy, Eq)
+pub enum Style { Automatic, Fixed, Scientific, Engineering }
+
+/// How numbers become text.
+pub struct Format {
+    pub style: Style = .Automatic
+    pub base: i64 = 10
+    /// The base of the digits shown; a suffix is added when it is not `base`.
+    pub show_base: i64 = 10
+    pub places: u64 = 9
+    /// Longest whole part shown before switching to an exponent.
+    pub lead: u64 = 12
+    pub radix: str = "."
+    pub separator: str = " "
+    pub group: u64 = 3
+    pub grouped: bool = false
+    pub zeroes: bool = false
+    /// Largest exponent of two that `Fixed` agrees to write out.
+    pub max_bits: i64 = PRECISION
+    pub error: str = ""
+}
+
+priv const TOO_LONG: str = "The result is too long to display in fixed format. Try other result formats"
+
+pub fn Format.group_size(f: Format) -> u64 { if f.show_base == 10 { f.group } else { 4 } }
+pub fn Format.group_mark(f: Format) -> str { if f.show_base == 10 { f.separator.clone() } else { " " } }
+
+/// `0` in the current format.
+pub fn Format.zero(f: Format) -> str {
+    let s = "0"
+    if f.zeroes && f.places > 0 { s.push(f.radix) }
+    if f.show_base != f.base { push_base(mut s, f.show_base) }
+    s
+}
+
+priv fn push_base(mut s: str, base: i64) {
+    for c in "$base".chars() { s.push_scalar(c - '0' + 0x2080) } // ₀
+}
+
+pub fn Format.text(mut f: Format, mut m: Mp, x: Num) -> str needs { Mpc } {
+    f.error = ""
+    if !x.finite {
+        let d = std.f64.from_bits(x.to_f64_bits())
+        if d.is_nan() { return "NaN" }
+        return if d < 0.0 { "−∞" } else { "∞" }
+    }
+    let at = m.mark()
+    let out = if f.show_base != f.base || f.style == Style.Fixed {
+        fixed(mut f, mut m, x).0
+    } else if f.style == Style.Automatic || f.show_base != 10 {
+        automatic(mut f, mut m, x, f.style == Style.Engineering)
+    } else {
+        exponential(mut f, mut m, x, f.style == Style.Engineering)
+    }
+    m.release(at)
+    out
+}
+
+/// Degrees as `12°30′15″`.
+pub fn Format.dms(mut f: Format, mut m: Mp, value: Num) -> str needs { Mpc } {
+    let mark = m.mark()
+    let two = m.int(2)
+    let tiny = m.pow_int(two, 8 - PRECISION)
+    let scaled = m.mul(value, tiny)
+    let eps = m.abs(scaled)
+    let x = snap(mut m, value, eps)
+    let rest = m.frac(x)
+    let sixty = m.mul_int(rest, 60)
+    let minute = snap(mut m, sixty, eps)
+    let whole = m.trunc(x)
+    let whole_min = m.trunc(minute)
+    let left = m.frac(minute)
+    let sec = m.mul_int(left, 60)
+    let d = f.text(mut m, whole)
+    let mi = f.text(mut m, whole_min)
+    let s = f.text(mut m, sec)
+    if s.starts_with("60") {
+        s = f.zero()
+        if mi.starts_with("59") {
+            mi = f.zero()
+            let up = m.add_int(whole, 1)
+            d = f.text(mut m, up)
+        } else {
+            let up = m.add_int(whole_min, 1)
+            mi = f.text(mut m, up)
+        }
+    }
+    m.release(mark)
+    "$d°$mi′$s″"
+}
+
+/// Round away an error too small to be anything but representation noise.
+priv fn snap(mut m: Mp, x: Num, eps: Num) -> Num needs { Mpc } {
+    let near = m.round(x)
+    let off = m.sub(x, near)
+    if m.abs(off).cmp(eps) < 0 { near } else { x }
+}
+
+priv fn automatic(mut f: Format, mut m: Mp, x: Num, eng: bool) -> str needs { Mpc } {
+    let (s, digits) = fixed(mut f, mut m, x)
+    f.error = ""
+    let limit: u64 = match f.show_base {
+        2 => 64
+        8 => 22
+        16 => 16
+        _ => f.lead
+    }
+    if digits <= limit && s != f.zero() { return s }
+    exponential(mut f, mut m, x, eng)
+}
+
+/// Positional notation, and the length of the longer whole part.
+priv fn fixed(mut f: Format, mut m: Mp, x: Num) -> (str, u64) needs { Mpc } {
+    let zero = f.zero()
+    let digits: u64 = 0
+    let re = m.re(x)
+    let .Some(out) = part(mut f, mut m, re, false, mut digits) else { return (zero, digits) }
+    if !x.is_complex() { return (out, digits) }
+    let signed = out != zero
+    if !signed { out = "" }
+    let n: u64 = 0
+    let im = m.im(x)
+    let .Some(s) = part(mut f, mut m, im, signed, mut n) else { return (zero, digits) }
+    if n > digits { digits = n }
+    if s == zero || s == "+$zero" || s == "−$zero" {
+        if out == "" { out = zero }
+    } else {
+        push_imaginary(mut out, s)
+    }
+    (out, digits)
+}
+
+priv fn push_imaginary(mut out: str, s: str) {
+    match s {
+        "1" => out.push("i")
+        "+1" => out.push("+i")
+        "−1" => out.push("−i")
+        _ => {
+            out.push(s)
+            out.push("i")
+        }
+    }
+}
+
+priv fn hex_digit(d: i64) -> str {
+    std.text.from_scalar((if d < 10 { d + 48 } else { d + 55 }).to_u32())
+}
+
+/// One real component. `None` when it is too long to write out.
+priv fn part(mut f: Format, mut m: Mp, x: Num, signed: bool, mut digits: u64) -> Option<str> needs { Mpc } {
+    let mark = m.mark()
+    let number = m.abs(x)
+    let two = m.int(2)
+    let limit = m.pow_int(two, f.max_bits)
+    if number.cmp(limit) > 0 {
+        f.error = TOO_LONG
+        m.release(mark)
+        return .None
+    }
+    let base = f.show_base
+    let b = m.int(base)
+    let unit = m.pow_int(b, -(f.places.to_i64()))
+    let half = m.div_int(unit, 2)
+    let rounded = m.add(number, half)
+    let left = m.floor(rounded)
+    let fraction = m.sub(rounded, left)
+    // Whole part, least significant digit first, a machine word at a time.
+    let chunk = base
+    let per: u64 = 1
+    while chunk < 0x1000_0000 {
+        chunk *= base
+        per += 1
+    }
+    let reversed: Vec<u8> = []
+    let at = m.mark()
+    loop {
+        let q = m.div_int(left, chunk)
+        let whole = m.floor(q)
+        let back = m.mul_int(whole, chunk)
+        let word = m.sub(left, back).to_i64()
+        let done = whole.is_zero()
+        m.assign(left, whole)
+        m.release(at)
+        for _ in 0..per {
+            reversed.push((word % base).to_u8())
+            word /= base
+            if done && word == 0 { break }
+        }
+        if done { break }
+    }
+    digits += reversed.len()
+    let out = ""
+    let i = reversed.len()
+    let group = f.group_size()
+    let sep = f.group_mark()
+    while i > 0 {
+        i -= 1
+        out.push(hex_digit(reversed[i].to_i64()))
+        if f.grouped && i > 0 && i % group == 0 { out.push(sep) }
+    }
+    let keep = out.len()
+    out.push(f.radix)
+    for _ in 0..f.places {
+        if fraction.is_zero() { break }
+        let up = m.mul_int(fraction, base)
+        let d = m.floor(up)
+        let rest = m.sub(up, d)
+        let v = d.to_i64()
+        m.assign(fraction, rest)
+        m.release(at)
+        out.push(hex_digit(v))
+        if v != 0 { keep = out.len() }
+    }
+    if !f.zeroes || f.places == 0 { out = out[0..keep].clone() }
+    if out != "0" || signed {
+        if x.is_negative() {
+            out = "−$out"
+        } else if signed {
+            out = "+$out"
+        }
+    }
+    if base != f.base { push_base(mut out, base) }
+    m.release(mark)
+    .Some(out)
+}
+
+priv fn exponential(mut f: Format, mut m: Mp, x: Num, eng: bool) -> str needs { Mpc } {
+    let zero = f.zero()
+    let re = m.re(x)
+    let (out, n) = mantissa(mut f, mut m, re, eng, false)
+    push_exponent(mut out, n)
+    if !x.is_complex() { return out }
+    let signed = out != zero
+    if !signed { out = "" }
+    let im = m.im(x)
+    let (s, k) = mantissa(mut f, mut m, im, eng, signed)
+    if s != "0" && s != "+0" && s != "−0" { push_imaginary(mut out, s) }
+    push_exponent(mut out, k)
+    out
+}
+
+priv fn mantissa(mut f: Format, mut m: Mp, x: Num, eng: bool, signed: bool) -> (str, i64) needs { Mpc } {
+    let sign = if x.is_negative() { "−" } else if signed { "+" } else { "" }
+    let v = m.abs(x)
+    let n: i64 = 0
+    if !v.is_zero() {
+        let b = m.int(f.base)
+        let l = m.log(v, b)
+        n = m.floor(l).to_i64()
+        if eng && n % 3 != 0 { n -= if n > 0 { n % 3 } else { n % 3 + 3 } }
+        let scale = m.pow_int(b, n)
+        v = m.div(v, scale)
+    }
+    let s = fixed(mut f, mut m, v).0
+    // Rounding can carry into a new digit: 9.9999999999 → 10.
+    if eng {
+        s = s.replace(f.separator, "")
+        if s.starts_with("1000") {
+            n += 3
+            s = "1${s[4..]}"
+        }
+    } else if s.starts_with("10") {
+        n += 1
+        s = "1${s[2..]}"
+    }
+    ("$sign$s", n)
+}
+
+priv fn push_exponent(mut s: str, n: i64) {
+    if n == 0 { return }
+    s.push("×10")
+    s.push(superscript(n))
+}
+
+pub fn superscript(n: i64) -> str {
+    let supers = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"]
+    let out = ""
+    for c in "$n".chars() {
+        let u: u32 = c
+        if u == '-' { out.push("⁻") } else { out.push(supers[(u - '0').to_u64()]) }
+    }
+    out
+}

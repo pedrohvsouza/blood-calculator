@@ -1,0 +1,398 @@
+namespace calc
+
+@derive(Copy, Eq)
+pub enum Tok {
+    Unknown,
+    // Character classes, used only while a token is being assembled.
+    Decimal, Digit, Hex, SuperDigit, SuperMinus, SubDigit, Fraction, Degree, Minute, Second, Letter,
+    Eos, Skip,
+    // Tokens.
+    Add, Subtract, Multiply, Divide, Mod,
+    LFloor, RFloor, LCeiling, RCeiling,
+    Root, Root3, Root4,
+    Not, And, Nand, Or, Nor, Xor, Xnor,
+    In, Number, SupNumber, NsupNumber, SubNumber,
+    Function, Unit, Currency, Variable,
+    ShiftLeft, ShiftRight, ShiftUright,
+    Assign, LRound, RRound, LSquare, RSquare, LCurly, RCurly, Abs,
+    Power, Factorial, Percentage, Separator, Describe,
+}
+
+@derive(Copy)
+pub struct Token {
+    pub kind: Tok
+    pub start: u64
+    pub end: u64
+}
+
+/// The value of a decimal digit in any of the scripts people type numbers in.
+pub fn digit_of(c: u32) -> i64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_i64() }
+    if c < 0x660 { return -1 }
+    let zeros: [u32; 19] = [
+        0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66,
+        0xCE6, 0xD66, 0xE50, 0xED0, 0xF20, 0x1040, 0x17E0, 0x1810, 0xFF10,
+    ]
+    for z in zeros {
+        if c >= z && c <= z + 9 { return (c - z).to_i64() }
+    }
+    -1
+}
+
+pub fn sub_digit(c: u32) -> i64 {
+    if c >= 0x2080 && c <= 0x2089 { (c - 0x2080).to_i64() } else { -1 } // ₀ ₉ ₀
+}
+
+pub fn super_digit(c: u32) -> i64 {
+    match c {
+        0xB9 => 1 // ¹
+        0xB2 => 2 // ²
+        0xB3 => 3 // ³
+        0x2070 => 0 // ⁰
+        _ => if c >= 0x2074 && c <= 0x2079 { (c - 0x2074).to_i64() + 4 } else { -1 } // ⁴ ⁹ ⁴
+    }
+}
+
+priv fn letter(c: u32) -> bool {
+    if c < 128 {
+        let b = c.to_u8()
+        return std.text.is_ascii_alpha(b)
+    }
+    std.text.Char.check(c) is .Some(ch) && std.text.is_alphabetic(ch)
+}
+
+priv fn classify(c: u32) -> Tok {
+    if digit_of(c) >= 0 { return .Digit }
+    if (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') { return .Hex }
+    if super_digit(c) >= 0 { return .SuperDigit }
+    if sub_digit(c) >= 0 { return .SubDigit }
+    match c {
+        ',' | '.' => .Decimal
+        0x207B => .SuperMinus // ⁻
+        0xBD | 0x2153 | 0x2154 | 0xBC | 0xBE | 0x2155 | 0x2156 | 0x2157 | 0x2158 | 0x2159 | 0x215A | 0x215B | 0x215C | 0x215D | 0x215E => .Fraction // ½ ⅓ ⅔ ¼ ¾ ⅕ ⅖ ⅗ ⅘ ⅙ ⅚ ⅛ ⅜ ⅝ ⅞
+        0x2DA | 0xB0 => .Degree // ˚ °
+        '\'' | 0x2032 | 0x2019 => .Minute // ′ ’
+        '"' | 0x2033 | 0x201D => .Second // ″ ”
+        '_' | '\\' => .Letter
+        0x2227 => .And // ∧
+        0x22BC => .Nand // ⊼
+        0x2228 => .Or // ∨
+        0x22BD => .Nor // ⊽
+        0x22BB | 0x2295 => .Xor // ⊻ ⊕
+        0x2299 => .Xnor // ⊙
+        0xAC | '~' => .Not // ¬
+        '+' => .Add
+        '-' | 0x2212 | 0x2013 => .Subtract // − –
+        '*' | 0xD7 => .Multiply // ×
+        '/' | 0x2215 | 0xF7 => .Divide // ∕ ÷
+        0x230A => .LFloor // ⌊
+        0x230B => .RFloor // ⌋
+        0x2308 => .LCeiling // ⌈
+        0x2309 => .RCeiling // ⌉
+        0x221A => .Root // √
+        0x221B => .Root3 // ∛
+        0x221C => .Root4 // ∜
+        '=' => .Assign
+        '(' => .LRound
+        ')' => .RRound
+        '[' => .LSquare
+        ']' => .RSquare
+        '{' => .LCurly
+        '}' => .RCurly
+        '|' => .Abs
+        '^' => .Power
+        '!' => .Factorial
+        '%' => .Percentage
+        ';' => .Separator
+        0x22D9 => .ShiftUright // ⋙
+        0xBB | 0x226B => .ShiftRight // » ≫
+        0xAB | 0x226A => .ShiftLeft // « ≪
+        ' ' | '\r' | '\t' | '\n' => .Skip
+        '@' => .Describe
+        _ => if letter(c) { .Letter } else { .Unknown }
+    }
+}
+
+// ---- cursor --------------------------------------------------------------------------------
+
+/// Reads `p.src` one character at a time; `mark..at` is the token being assembled.
+priv fn next_class(mut p: Parse) -> Tok {
+    if p.at >= p.src.len() {
+        // Stepping back from the end must not give up a real character.
+        p.eos = true
+        return .Eos
+    }
+    p.eos = false
+    let c = std.text.scalar_at(p.src, p.at)
+    p.at += std.text.scalar_len(p.src.byte(p.at))
+    classify(c)
+}
+
+priv fn back(mut p: Parse) {
+    if p.eos {
+        p.eos = false
+        return
+    }
+    if p.at > 0 { p.at = std.text.char_start_before(p.src, p.at) }
+}
+
+priv fn marked(p: Parse) -> str { p.src[p.mark..p.at].clone() }
+
+priv fn made(p: Parse, kind: Tok) -> Token { Token { kind, start: p.mark, end: p.at } }
+
+priv fn bad(mut p: Parse, why: str) -> Token {
+    let start = p.mark
+    let end = p.at
+    p.set_error(.Mp, why, start, end)
+    made(p, .Unknown)
+}
+
+/// Consume `kind`s and report the class that ended the run, which is consumed too.
+priv fn run(mut p: Parse, kind: Tok) -> Tok {
+    loop {
+        let t = next_class(mut p)
+        if t != kind { return t }
+    }
+}
+
+priv fn skip(mut p: Parse, kind: Tok) {
+    let _ = run(mut p, kind)
+    back(mut p)
+}
+
+// ---- tokens --------------------------------------------------------------------------------
+
+pub fn Parse.scan(mut p: Parse, mut e: Engine) needs { Mpc, Intl } {
+    loop {
+        let t = next_token(mut p, mut e)
+        p.toks.push(t)
+        if t.kind == Tok.Eos { break }
+    }
+    // Away from `in`, a unit name is just a variable name.
+    let n = p.toks.len()
+    for i in 0..n {
+        let t = p.toks[i]
+        if t.kind != Tok.Unit && t.kind != Tok.Currency { continue }
+        if i > 0 && p.toks[i - 1].kind == Tok.In { continue }
+        if i + 1 < n && p.toks[i + 1].kind == Tok.In { continue }
+        let text = p.src[t.start..t.end].clone()
+        if text.starts_with("°") || text.starts_with("˚") { continue }
+        p.toks[i].kind = .Variable
+    }
+}
+
+/// With trailing superscripts first (`m²`), then without.
+priv fn is_unit(mut p: Parse, mut e: Engine, currency: bool) -> bool needs { Intl } {
+    let end = p.at
+    skip(mut p, .SuperDigit)
+    if (if currency { e.is_currency(marked(p)) } else { e.is_unit(marked(p)) }) { return true }
+    p.at = end
+    p.eos = false
+    if currency { e.is_currency(marked(p)) } else { e.is_unit(marked(p)) }
+}
+
+/// Shorten the token until it reads as a number; restore it if nothing does.
+priv fn is_number(mut p: Parse, mut e: Engine) -> bool needs { Mpc } {
+    let end = p.at
+    let eos = p.eos
+    while p.at > p.mark {
+        let at = e.m.mark()
+        let ok = e.m.parse(marked(p), p.base) is .Some(_)
+        e.m.release(at)
+        if ok { return true }
+        back(mut p)
+    }
+    p.at = end
+    p.eos = eos
+    false
+}
+
+priv fn is_literal_base(p: Parse) -> bool {
+    let s = marked(p)
+    s == "0x" || s == "0b" || s == "0o" || s == "0X" || s == "0B" || s == "0O"
+}
+
+priv fn word(mut p: Parse, mut e: Engine) -> Token needs { Intl } {
+    if e.is_function(marked(p)) { return made(p, .Function) }
+    if is_unit(mut p, mut e, true) { return made(p, .Currency) }
+    if is_unit(mut p, mut e, false) { return made(p, .Unit) }
+    made(p, .Variable)
+}
+
+priv fn next_token(mut p: Parse, mut e: Engine) -> Token needs { Mpc, Intl } {
+    let kind = Tok.Skip
+    while kind == Tok.Skip {
+        p.mark = p.at
+        kind = next_class(mut p)
+    }
+    match kind {
+        .SuperMinus => {
+            if next_class(mut p) != Tok.SuperDigit {
+                back(mut p)
+                return bad(mut p, intl("Missing digits after minus sign"))
+            }
+            skip(mut p, .SuperDigit)
+            made(p, .NsupNumber)
+        }
+        .SuperDigit => {
+            skip(mut p, .SuperDigit)
+            made(p, .SupNumber)
+        }
+        .SubDigit => {
+            skip(mut p, .SubDigit)
+            made(p, .SubNumber)
+        }
+        .Fraction => made(p, .Number)
+        .Digit => digits(mut p, mut e)
+        .Decimal => decimal(mut p)
+        .Hex => hex(mut p, mut e)
+        .Letter => letters(mut p, mut e)
+        .Degree => {
+            let t = next_class(mut p)
+            if (t == Tok.Hex || t == Tok.Letter) && is_unit(mut p, mut e, false) { return made(p, .Unit) }
+            if t == Tok.Eos { return made(p, .Eos) }
+            unexpected(mut p)
+        }
+        .Minute | .Second | .Unknown => unexpected(mut p)
+        _ => made(p, kind)
+    }
+}
+
+priv fn unexpected(mut p: Parse) -> Token {
+    let start = p.mark
+    let end = p.at
+    let text = marked(p)
+    p.set_error(.Invalid, text, start, end)
+    made(p, .Unknown)
+}
+
+priv fn digits(mut p: Parse, mut e: Engine) -> Token needs { Mpc, Intl } {
+    let t = run(mut p, .Digit)
+    match t {
+        .Fraction => return made(p, .Number)
+        .SubDigit => {
+            skip(mut p, .SubDigit)
+            return made(p, .Number)
+        }
+        .Degree => return sexagesimal(mut p)
+        .Decimal => return decimal(mut p)
+        _ => ()
+    }
+    if is_literal_base(p) { return hex(mut p, mut e) }
+    if t == Tok.Hex { return hex_digits(mut p, mut e) }
+    back(mut p)
+    made(p, .Number)
+}
+
+/// After `12°`: minutes and seconds, either of which may carry decimals.
+priv fn sexagesimal(mut p: Parse) -> Token needs { Intl } {
+    let t = next_class(mut p)
+    if t == Tok.Decimal { return angle_tail(mut p, false) }
+    if t != Tok.Digit {
+        back(mut p)
+        return made(p, .Number)
+    }
+    t = run(mut p, .Digit)
+    if t == Tok.Decimal { return angle_tail(mut p, false) }
+    if t != Tok.Minute {
+        back(mut p)
+        return bad(mut p, intl("Missing minute symbol (′)"))
+    }
+    t = next_class(mut p)
+    if t == Tok.Decimal { return angle_tail(mut p, true) }
+    if t != Tok.Digit {
+        back(mut p)
+        return made(p, .Number)
+    }
+    t = run(mut p, .Digit)
+    if t == Tok.Decimal { return angle_tail(mut p, true) }
+    if t == Tok.Second { return made(p, .Number) }
+    back(mut p)
+    bad(mut p, intl("Missing second symbol (″)"))
+}
+
+priv fn angle_tail(mut p: Parse, seconds: bool) -> Token needs { Intl } {
+    if next_class(mut p) != Tok.Digit {
+        back(mut p)
+        return bad(mut p, intl("Missing digits after decimal point"))
+    }
+    let t = run(mut p, .Digit)
+    if t == (if seconds { Tok.Second } else { Tok.Minute }) { return made(p, .Number) }
+    back(mut p)
+    bad(mut p, if seconds { intl("Missing second symbol (″)") } else { intl("Missing minute symbol (′)") })
+}
+
+priv fn decimal(mut p: Parse) -> Token needs { Intl } {
+    let t = next_class(mut p)
+    if t == Tok.Digit {
+        t = run(mut p, .Digit)
+        if t == Tok.Degree { return made(p, .Number) }
+        if t == Tok.Hex { return hex_decimal(mut p) }
+        if t == Tok.SubDigit {
+            skip(mut p, .SubDigit)
+            return made(p, .Number)
+        }
+        back(mut p)
+        return made(p, .Number)
+    }
+    if t == Tok.Hex { return hex_decimal(mut p) }
+    back(mut p)
+    bad(mut p, intl("Missing digits after decimal point"))
+}
+
+priv fn hex(mut p: Parse, mut e: Engine) -> Token needs { Mpc, Intl } {
+    let t = run(mut p, .Hex)
+    if t == Tok.Digit { return hex_digits(mut p, mut e) }
+    if t == Tok.Decimal { return hex_decimal(mut p) }
+    if t == Tok.Letter { return letters(mut p, mut e) }
+    if t == Tok.SubDigit { let _ = run(mut p, .SubDigit) }
+    back(mut p)
+    if is_number(mut p, mut e) { return made(p, .Number) }
+    word(mut p, mut e)
+}
+
+priv fn hex_digits(mut p: Parse, mut e: Engine) -> Token needs { Mpc, Intl } {
+    let t = next_class(mut p)
+    while t == Tok.Digit || t == Tok.Hex { t = next_class(mut p) }
+    if t == Tok.Decimal { return hex_decimal(mut p) }
+    if t == Tok.SubDigit {
+        skip(mut p, .SubDigit)
+        return made(p, .Number)
+    }
+    if is_number(mut p, mut e) { return made(p, .Number) }
+    bad(mut p, marked(p))
+}
+
+priv fn hex_decimal(mut p: Parse) -> Token needs { Intl } {
+    let t = next_class(mut p)
+    if t != Tok.Digit && t != Tok.Hex {
+        back(mut p)
+        return bad(mut p, intl("Missing digits after decimal point"))
+    }
+    while t == Tok.Digit || t == Tok.Hex { t = next_class(mut p) }
+    while t == Tok.SubDigit { t = next_class(mut p) }
+    back(mut p)
+    made(p, .Number)
+}
+
+priv fn letters(mut p: Parse, mut e: Engine) -> Token needs { Intl } {
+    let t = next_class(mut p)
+    while t == Tok.Letter || t == Tok.Hex { t = next_class(mut p) }
+    while t == Tok.SubDigit { t = next_class(mut p) }
+    back(mut p)
+    let name = std.text.lower(marked(p))
+    let kind: Tok = match name {
+        "mod" => .Mod
+        "and" => .And
+        "nand" => .Nand
+        "\\cdot" => .Multiply
+        "or" => .Or
+        "nor" => .Nor
+        "xor" => .Xor
+        "xnor" | "nxor" => .Xnor
+        "not" => .Not
+        _ => if name == intl("in") || name == intl("to") { .In } else { .Unknown }
+    }
+    if kind != Tok.Unknown { return made(p, kind) }
+    word(mut p, mut e)
+}

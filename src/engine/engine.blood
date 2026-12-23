@@ -1,0 +1,167 @@
+namespace calc
+
+/// Everything a calculation can see: the number pool, functions, variables and rates.
+pub struct Engine {
+    pub m: Mp
+    pub funcs: Vec<Func> = []
+    pub vars: Vec<Var> = []
+    pub rates: Vec<Var> = []
+    /// Unit names in the user's language; filled the first time a word is looked up.
+    pub units: Vec<Unit> = []
+    /// `_`, and with it `rand`: defined in the window, not in `--solve`.
+    pub ans: Option<Kept> = .None
+    pub interactive: bool = false
+    pub funcs_changed: bool = false
+    pub vars_changed: bool = false
+    /// Parameters of the custom functions being evaluated, innermost last.
+    priv frames: Vec<Frame> = []
+}
+
+pub struct Var {
+    pub name: str
+    pub value: Kept
+}
+
+priv struct Frame {
+    names: Vec<str>
+    values: Vec<Num>
+}
+
+pub struct Func {
+    pub name: str
+    pub title: str
+    pub args: Vec<str>
+    pub body: str = ""
+    pub custom: bool = false
+}
+
+pub struct Constant {
+    pub category: str
+    pub title: str
+    pub symbol: str
+    pub value: str
+}
+
+pub const CONSTANTS: [Constant; 20] = [
+    Constant { category: "Mathematics", title: "Euler’s Number", symbol: "e", value: "" },
+    Constant { category: "Mathematics", title: "Pi", symbol: "π", value: "" },
+    Constant { category: "Mathematics", title: "Tau", symbol: "τ", value: "" },
+    Constant { category: "Mathematics", title: "Golden Ratio", symbol: "φ", value: "" },
+    Constant { category: "Electromagnetism", title: "Light Speed", symbol: "c₀", value: "299792458" },
+    Constant { category: "Electromagnetism", title: "Elementary Charge", symbol: "е", value: "0.0000000000000000001602176634" },
+    Constant { category: "Electromagnetism", title: "Impedance of Vacuum", symbol: "Z₀", value: "376.730313412" },
+    Constant { category: "Electromagnetism", title: "Permeability of Vacuum", symbol: "μ₀", value: "0.00000125663706127" },
+    Constant { category: "Electromagnetism", title: "Permittivity of Vacuum", symbol: "ε₀", value: "0.0000000000088541878188" },
+    Constant { category: "Atomic & Nuclear", title: "Planck’s Constant", symbol: "h", value: "0.000000000000000000000000000000000662607015" },
+    Constant { category: "Atomic & Nuclear", title: "Fine-Structure Constant", symbol: "α", value: "0.0072973525643" },
+    Constant { category: "Atomic & Nuclear", title: "Electron Mass", symbol: "mₑ", value: "0.00000000000000000000000000000091093837139" },
+    Constant { category: "Atomic & Nuclear", title: "Proton Mass", symbol: "mₚ", value: "0.00000000000000000000000000167262192595" },
+    Constant { category: "Thermodynamics", title: "Boltzmann Constant", symbol: "k", value: "0.00000000000000000000001380649" },
+    Constant { category: "Thermodynamics", title: "Atomic Mass Unit", symbol: "mᵤ", value: "0.00000000000000000000000000166053906892" },
+    Constant { category: "Thermodynamics", title: "Molar Gas Constant", symbol: "R", value: "8.31446261815324" },
+    Constant { category: "Thermodynamics", title: "Stefan-Boltzmann Constant", symbol: "σ", value: "0.00000005670374419" },
+    Constant { category: "Thermodynamics", title: "Avogadro’s Number", symbol: "Nᴀ", value: "602214076000000000000000" },
+    Constant { category: "Gravitation", title: "Gravitational Constant", symbol: "G", value: "0.000000000066743" },
+    Constant { category: "Gravitation", title: "Earth Acceleration", symbol: "g", value: "9.80665" },
+]
+
+pub fn Engine.new() -> Engine {
+    let e = Engine { m: Mp.new() }
+    e.install_builtins()
+    e
+}
+
+pub fn Engine.close(mut e: Engine) needs { Mpc } { e.m.close() }
+
+priv fn is_constant(name: str) -> bool {
+    if name == "pi" || name == "tau" || name == "i" { return true }
+    for i in 0..CONSTANTS.len() {
+        if CONSTANTS[i].symbol == name { return true }
+    }
+    false
+}
+
+priv fn constant(mut e: Engine, name: str) -> Option<Num> needs { Mpc } {
+    match name {
+        "e" => .Some(e.m.euler())
+        "π" | "pi" => .Some(e.m.pi())
+        "τ" | "tau" => .Some(e.m.tau())
+        "i" => .Some(e.m.gauss(0, 1))
+        "φ" => {
+            let five = e.m.int(5)
+            let root = e.m.sqrt(five)
+            let sum = e.m.add_int(root, 1)
+            .Some(e.m.div_int(sum, 2))
+        }
+        _ => {
+            for i in 0..CONSTANTS.len() {
+                if CONSTANTS[i].symbol == name { return e.m.parse(CONSTANTS[i].value, 10) }
+            }
+            .None
+        }
+    }
+}
+
+// ---- variables -----------------------------------------------------------------------------
+
+priv fn is_special(e: Engine, name: str) -> bool {
+    e.interactive && (name == "_" || name.eq_ignore_ascii_case("rand"))
+}
+
+pub fn Engine.is_variable(e: Engine, name: str) -> bool {
+    for f in e.frames {
+        for n in f.names {
+            if n == name { return true }
+        }
+    }
+    if is_constant(name) || is_special(e, name) { return true }
+    for v in e.vars {
+        if v.name == name { return true }
+    }
+    false
+}
+
+pub fn Engine.variable(mut e: Engine, name: str) -> Option<Num> needs { Mpc } {
+    let i = e.frames.len()
+    while i > 0 {
+        i -= 1
+        for k in 0..e.frames[i].names.len() {
+            if e.frames[i].names[k] == name {
+                if k < e.frames[i].values.len() { return .Some(e.frames[i].values[k]) }
+                return .None
+            }
+        }
+    }
+    if is_constant(name) { return constant(mut e, name) }
+    if is_special(e, name) {
+        if name != "_" { return .Some(e.m.random()) }
+        let e2 = e.ans.clone()
+        if e2 is .Some(k) { return .Some(e.m.load(k)) }
+        return .None
+    }
+    for k in 0..e.vars.len() {
+        if e.vars[k].name == name {
+            let value = e.vars[k].value.clone()
+            return .Some(e.m.load(value))
+        }
+    }
+    .None
+}
+
+pub fn Engine.set_variable(mut e: Engine, name: str, x: Num) needs { Mpc } {
+    if is_constant(name) { return }
+    let value = x.keep()
+    e.vars_changed = true
+    for k in 0..e.vars.len() {
+        if e.vars[k].name == name {
+            e.vars[k].value = value
+            return
+        }
+    }
+    e.vars.push(Var { name: name.clone(), value })
+}
+
+pub fn Engine.delete_variable(mut e: Engine, name: str) {
+    e.vars.retain({ v => v.name != name })
+    e.vars_changed = true
+}

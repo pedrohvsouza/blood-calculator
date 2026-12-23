@@ -1,0 +1,169 @@
+namespace calc
+
+pub struct Category {
+    pub name: str
+    pub title: str
+}
+
+/// `from` turns a value into the category's base unit and `to` turns it back, both written as
+/// expressions in `x`. Currencies have neither: they go through the exchange rates.
+pub struct UnitRow {
+    pub category: u64
+    pub name: str
+    pub title: str
+    pub from: str
+    pub to: str
+    pub symbols: str
+}
+
+/// A row's spellings in the user's language.
+pub struct Unit {
+    pub row: u64
+    pub symbols: Vec<str>
+    pub folded: Vec<str>
+}
+
+@derive(Copy)
+pub enum Conversion { Done(Num), UnknownFrom, UnknownTo, NoRate(u64), Failed }
+
+priv fn load_units(mut e: Engine) needs { Intl } {
+    if e.units.len() > 0 { return }
+    for i in 0..UNITS.len() {
+        let text = UNITS[i].symbols.clone()
+        if text == "" { continue }
+        if UNITS[i].from != "" { text = intl_in("unit-symbols", text) }
+        e.units.push(Unit { row: i, symbols: text.split(","), folded: std.text.lower(text).split(",") })
+    }
+}
+
+@derive(Copy)
+priv enum Found { None, One(u64), Many }
+
+priv fn search(e: Engine, category: u64, symbol: str, fold: bool) -> Found {
+    let hit: Found = .None
+    for u in e.units {
+        if UNITS[u.row].category != category { continue }
+        let same = false
+        if fold {
+            for s in u.folded { same = same || s == symbol }
+        } else {
+            for s in u.symbols { same = same || s == symbol }
+        }
+        if !same { continue }
+        if hit is .One(_) { return .Many }
+        hit = .One(u.row)
+    }
+    hit
+}
+
+/// The unit spelled `symbol` in one category; case only matters when it tells two units apart.
+priv fn in_category(e: Engine, category: u64, symbol: str, low: str) -> Option<u64> {
+    match search(e, category, symbol, false) {
+        .One(row) => return .Some(row)
+        .Many => return .None
+        .None => ()
+    }
+    if search(e, category, low, true) is .One(row) { return .Some(row) }
+    .None
+}
+
+/// The unit spelled `symbol`, when only one category has it.
+priv fn lookup(mut e: Engine, symbol: str) -> Option<u64> needs { Intl } {
+    load_units(mut e)
+    let low = std.text.lower(symbol)
+    let hit: Option<u64> = .None
+    for c in 0..CATEGORIES.len() {
+        if in_category(e, c, symbol, low) is .Some(row) {
+            if hit is .Some(_) { return .None }
+            hit = .Some(row)
+        }
+    }
+    hit
+}
+
+/// The representation base named by `hex`, `binary`…; 0 for any other word.
+pub fn base_named(name: str) -> i64 {
+    match name {
+        "hex" | "hexadecimal" => 16
+        "dec" | "decimal" => 10
+        "oct" | "octal" => 8
+        "bin" | "binary" => 2
+        _ => 0
+    }
+}
+
+pub fn Engine.is_unit(mut e: Engine, name: str) -> bool needs { Intl } {
+    name != "" && (base_named(name) != 0 || lookup(mut e, name) is .Some(_))
+}
+
+pub fn Engine.is_currency(mut e: Engine, name: str) -> bool needs { Intl } {
+    if name == "" { return false }
+    if lookup(mut e, name) is .Some(row) { return UNITS[row].from == "" }
+    false
+}
+
+pub fn unit_named(name: str) -> Option<u64> {
+    for i in 0..UNITS.len() {
+        if UNITS[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn category_named(name: str) -> Option<u64> {
+    for i in 0..CATEGORIES.len() {
+        if CATEGORIES[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rate(mut e: Engine, code: str) -> Option<Num> needs { Mpc } {
+    for i in 0..e.rates.len() {
+        if e.rates[i].name == code {
+            let k = e.rates[i].value.clone()
+            return .Some(e.m.load(k))
+        }
+    }
+    .None
+}
+
+priv fn apply(mut e: Engine, body: str, x: Num) -> Option<Num> needs { Mpc, Intl } {
+    if body == "x" { return .Some(x) }
+    e.frames.push(Frame { names: ["x"], values: [x] })
+    let p = Parse.new(body, 10, 32, .Radians)
+    let r = p.run(mut e)
+    let _ = e.frames.pop() ?? Frame { names: [], values: [] }
+    r
+}
+
+pub fn Engine.convert(mut e: Engine, x: Num, from: u64, to: u64) -> Conversion needs { Mpc, Intl } {
+    let base = x
+    if UNITS[from].from != "" {
+        let .Some(v) = apply(mut e, UNITS[from].from, x) else { return .Failed }
+        base = v
+    } else {
+        let .Some(r) = rate(mut e, UNITS[from].name) else { return .NoRate(from) }
+        base = e.m.div(x, r)
+    }
+    if UNITS[to].from != "" {
+        let .Some(v) = apply(mut e, UNITS[to].to, base) else { return .Failed }
+        return .Done(v)
+    }
+    let .Some(r) = rate(mut e, UNITS[to].name) else { return .NoRate(to) }
+    .Done(e.m.mul(base, r))
+}
+
+pub fn Engine.convert_symbols(mut e: Engine, x: Num, from: str, to: str) -> Conversion needs { Mpc, Intl } {
+    load_units(mut e)
+    let low_from = std.text.lower(from)
+    let low_to = std.text.lower(to)
+    let seen = false
+    for c in 0..CATEGORIES.len() {
+        let a = in_category(e, c, from, low_from)
+        let b = in_category(e, c, to, low_to)
+        if a is .Some(i) {
+            if b is .Some(j) { return e.convert(x, i, j) }
+            seen = true
+        }
+    }
+    if seen { .UnknownTo } else { .UnknownFrom }
+}

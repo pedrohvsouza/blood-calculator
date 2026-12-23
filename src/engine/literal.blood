@@ -1,0 +1,165 @@
+namespace calc
+
+/// `₁₆` → 16; -1 when `s` holds anything but subscript digits.
+pub fn sub_atoi(s: str) -> i64 {
+    let v: i64 = 0
+    for c in s.chars() {
+        let d = sub_digit(c)
+        if d < 0 { return -1 }
+        if v < 100_000_000 { v = v * 10 + d }
+    }
+    v
+}
+
+/// `⁻¹²` → -12; 0 when `s` holds anything but superscript digits.
+pub fn super_atoi(s: str) -> i64 {
+    let v: i64 = 0
+    let sign: i64 = 1
+    let first = true
+    for c in s.chars() {
+        let u: u32 = c
+        if first && u == 0x207B { // ⁻
+            sign = -1
+        } else {
+            let d = super_digit(u)
+            if d < 0 { return 0 }
+            if v < 100_000_000_000_000_000 { v = v * 10 + d }
+        }
+        first = false
+    }
+    sign * v
+}
+
+priv fn digit_in(c: u32, base: i64) -> i64 {
+    let v = digit_of(c)
+    if v < 0 {
+        if c >= 'a' && c <= 'f' { v = (c - 'a').to_i64() + 10 }
+        if c >= 'A' && c <= 'F' { v = (c - 'A').to_i64() + 10 }
+    }
+    if v >= base { -1 } else { v }
+}
+
+/// `½` → 1, 2.
+priv fn vulgar(c: u32) -> (i64, i64) {
+    match c {
+        0xBD => (1, 2) // ½
+        0x2153 => (1, 3) // ⅓
+        0x2154 => (2, 3) // ⅔
+        0xBC => (1, 4) // ¼
+        0xBE => (3, 4) // ¾
+        0x2155 => (1, 5) // ⅕
+        0x2156 => (2, 5) // ⅖
+        0x2157 => (3, 5) // ⅗
+        0x2158 => (4, 5) // ⅘
+        0x2159 => (1, 6) // ⅙
+        0x215A => (5, 6) // ⅚
+        0x215B => (1, 8) // ⅛
+        0x215C => (3, 8) // ⅜
+        0x215D => (5, 8) // ⅝
+        0x215E => (7, 8) // ⅞
+        _ => (0, 0)
+    }
+}
+
+/// Read a literal: `12.5`, `FF₁₆`, `0b101`, `1½`, `12°30′15″`. `None` when `s` is not exactly one.
+pub fn Mp.parse(mut m: Mp, s: str, default_base: i64) -> Option<Num> needs { Mpc } {
+    if s.contains("°") { return sexagesimal_value(mut m, s) }
+    let end = s.len()
+    let suffix: i64 = 0
+    let scale: i64 = 1
+    while end > 0 {
+        let at = std.text.char_start_before(s, end)
+        let d = sub_digit(std.text.scalar_at(s, at))
+        if d < 0 { break }
+        if scale > 1_000_000 { return .None }
+        suffix += d * scale
+        scale *= 10
+        end = at
+    }
+    if end < s.len() && (suffix < 2 || suffix > 16) { return .None }
+    let at: u64 = 0
+    let prefix: i64 = 0
+    if s.len() >= 3 && s.byte(0) == '0' {
+        let c = std.text.ascii_lower(s.byte(1))
+        if c == 'b' { prefix = 2 }
+        if c == 'o' { prefix = 8 }
+        if c == 'x' { prefix = 16 }
+        if prefix != 0 { at = 2 }
+    }
+    if suffix != 0 && prefix != 0 && suffix != prefix { return .None }
+    let base = if suffix != 0 { suffix } else if prefix != 0 { prefix } else { default_base }
+    let negate = false
+    if at < s.len() {
+        let c = std.text.scalar_at(s, at)
+        if c == '-' || c == 0x2212 { negate = true } // −
+        if negate || c == '+' { at += std.text.scalar_len(s.byte(at)) }
+    }
+    let z = m.int(0)
+    at = read_digits(mut m, z, s, at, base)
+    let float = false
+    if at < s.len() {
+        let c = std.text.scalar_at(s, at)
+        let (n, d) = vulgar(c)
+        if d != 0 {
+            if at + std.text.scalar_len(s.byte(at)) != s.len() { return .None }
+            let f = m.fraction(n, d)
+            return .Some(m.add(z, f))
+        }
+        if c == '.' {
+            float = true
+            let from = at + 1
+            let f = m.int(0)
+            at = read_digits(mut m, f, s, from, base)
+            let places = s[from..at].char_count()
+            let b = m.int(base)
+            let den = m.pow_int(b, places.to_i64())
+            let part = m.div(f, den)
+            z = m.add(z, part)
+        }
+    }
+    if at != end { return .None }
+    if negate { z = m.neg(z) }
+    .Some(Num { float, ..z })
+}
+
+/// Append digits to `z` in place, several at a time, and return where they stop.
+priv fn read_digits(mut m: Mp, z: Num, s: str, from: u64, base: i64) -> u64 needs { Mpc } {
+    let at = from
+    let chunk: i64 = 0
+    let scale: i64 = 1
+    while at < s.len() {
+        let d = digit_in(std.text.scalar_at(s, at), base)
+        if d < 0 { break }
+        chunk = chunk * base + d
+        scale *= base
+        at += std.text.scalar_len(s.byte(at))
+        if scale > 0x100_0000_0000 {
+            m.shift_in(z, scale, chunk)
+            chunk = 0
+            scale = 1
+        }
+    }
+    if scale > 1 { m.shift_in(z, scale, chunk) }
+    at
+}
+
+priv fn sexagesimal_value(mut m: Mp, text: str) -> Option<Num> needs { Mpc } {
+    let s = text.replace("′", "'").replace("’", "'").replace("''", "\"").replace("″", "\"").replace("”", "\"")
+    let cut_at = s.split_once("°") catch { _ => return .None }
+    let before: view str = cut_at.before
+    let after: view str = cut_at.after
+    let .Some(degrees) = m.parse(before, 10) else { return .None }
+    if after == "" { return .Some(degrees) }
+    let cut = after.find("'") ?? after.len()
+    let minutes: view str = after[0..cut]
+    let .Some(mins) = m.parse(minutes, 10) else { return .None }
+    let part = m.div_int(mins, 60)
+    let z = m.add(degrees, part)
+    if cut + 1 >= after.len() { return .Some(z) }
+    let stop = if after.ends_with("\"") { after.len() - 1 } else { after.len() }
+    if stop <= cut { return .None }
+    let seconds: view str = after[cut + 1..stop]
+    let .Some(secs) = m.parse(seconds, 10) else { return .None }
+    part = m.div_int(secs, 3600)
+    .Some(m.add(z, part))
+}
