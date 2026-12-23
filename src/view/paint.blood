@@ -16,6 +16,9 @@ pub extern service Draw {
     fn operator(c: u64, how: i32) = "cairo_set_operator";
     fn rgba(c: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba";
     fn paint(c: u64) = "cairo_paint";
+    fn paint_alpha(c: u64, a: f64) = "cairo_paint_with_alpha";
+    fn group(c: u64) = "cairo_push_group";
+    fn ungroup(c: u64) = "cairo_pop_group_to_source";
     fn fill(c: u64) = "cairo_fill";
     fn clip(c: u64) = "cairo_clip";
     fn rect(c: u64, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle";
@@ -66,6 +69,7 @@ struct Known { c: u32, font: u64 }
 
 pub struct Painter {
     pub c: u64 = 0
+    pub look: Theme
     library: u64 = 0
     options: u64 = 0
     buffer: u64 = 0
@@ -84,8 +88,8 @@ pub struct Painter {
     pub learned: bool = false
 }
 
-pub fn Painter.new(regular: Vec<str>, bold: Vec<str>, italic: Vec<str>) -> Painter needs { Draw, Sys } {
-    let p = Painter { fonts: [[], [], []], order: [regular.clone(), bold.clone(), italic.clone()] }
+pub fn Painter.new(look: Theme, regular: Vec<str>, bold: Vec<str>, italic: Vec<str>) -> Painter needs { Draw, Sys } {
+    let p = Painter { look, fonts: [[], [], []], order: [regular.clone(), bold.clone(), italic.clone()] }
     let _ = Draw.ft_init(mut p.library)
     p.options = Draw.options_new()
     // What GTK asks for: grey smoothing, slight hinting, unrounded widths.
@@ -102,12 +106,13 @@ pub fn Painter.new(regular: Vec<str>, bold: Vec<str>, italic: Vec<str>) -> Paint
 }
 
 /// Draw on a buffer of 32-bit pixels from now on.
-pub fn Painter.target(mut p: Painter, data: u64, w: i32, h: i32) needs { Draw } {
+pub fn Painter.target(mut p: Painter, data: u64, w: i32, h: i32, scale: f64) needs { Draw } {
     if p.c != 0 { Draw.drop(p.c) }
     let s = Draw.image(data, 0, w, h, w * 4)
     p.c = Draw.new(s)
     Draw.surface_drop(s)
     Draw.options(p.c, p.options)
+    Draw.scale(p.c, scale, scale)
 }
 
 /// `0xRRGGBB`, and how opaque.
@@ -123,12 +128,25 @@ pub fn Painter.fill(p: Painter, x: f64, y: f64, w: f64, h: f64) needs { Draw } {
 priv const TURN: f64 = 1.5707963267948966
 
 pub fn Painter.round(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64) needs { Draw } {
+    p.trace(x, y, w, h, r)
+    Draw.fill(p.c)
+}
+
+/// The path of a rounded box, to fill or to clip to.
+pub fn Painter.trace(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64) needs { Draw } { p.trace_corners(x, y, w, h, r, r) }
+
+/// The same with other corners at the bottom.
+pub fn Painter.trace_corners(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64, low: f64) needs { Draw } {
     Draw.begin(p.c)
     Draw.arc(p.c, x + w - r, y + r, r, -TURN, 0.0)
-    Draw.arc(p.c, x + w - r, y + h - r, r, 0.0, TURN)
-    Draw.arc(p.c, x + r, y + h - r, r, TURN, 2.0 * TURN)
+    Draw.arc(p.c, x + w - low, y + h - low, low, 0.0, TURN)
+    Draw.arc(p.c, x + low, y + h - low, low, TURN, 2.0 * TURN)
     Draw.arc(p.c, x + r, y + r, r, 2.0 * TURN, 3.0 * TURN)
     Draw.close(p.c)
+}
+
+pub fn Painter.corners(p: Painter, x: f64, y: f64, w: f64, h: f64, r: f64, low: f64) needs { Draw } {
+    p.trace_corners(x, y, w, h, r, low)
     Draw.fill(p.c)
 }
 

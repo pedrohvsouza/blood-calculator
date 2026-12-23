@@ -43,7 +43,16 @@ pub enum Input {
 
 /// A half of the shared memory: a picture the compositor may be reading.
 @derive(Copy)
-struct Slot { buffer: u32, busy: bool, at: u64 }
+pub struct Slot {
+    buffer: u32
+    busy: bool
+    pub at: u64
+    /// Nothing is painted yet of what lies around the window, or not as it now should be.
+    pub bare: bool
+}
+
+/// The room around a window for its shadow and for the edges that resize it.
+pub const MARGIN: i32 = 20
 
 pub struct Screen {
     pub wire: Wire
@@ -52,6 +61,18 @@ pub struct Screen {
     pub height: i32
     pub active: bool = false
     pub maximized: bool = false
+    /// Against an edge of the screen or another window: no shadow and square corners.
+    pub tiled: bool = false
+    /// Pixels of the picture to one of the interface.
+    pub scale: f64 = 1.0
+    /// Text the program asked for with `paste`, once it is here.
+    pub pasted: Option<str> = .None
+    /// Where it comes from, and what has come.
+    pub pipe: i32 = -1
+    piece: Vec<u8> = []
+    x: f64 = 0.0
+    y: f64 = 0.0
+    pointing: i32 = 0
     /// The serial of the last press, which moving the window or opening a menu needs.
     pub serial: u32 = 0
     compositor: u32 = 0
@@ -60,6 +81,18 @@ pub struct Screen {
     seat: u32 = 0
     cursors: u32 = 0
     registry: u32 = 0
+    clips: u32 = 0
+    device: u32 = 0
+    /// What the clipboard holds, if it is text, and what this window put there.
+    offer: u32 = 0
+    offer_kind: str = ""
+    source: u32 = 0
+    copied: str = ""
+    scales: u32 = 0
+    scaler: u32 = 0
+    views: u32 = 0
+    view: u32 = 0
+    activation: u32 = 0
     sync: u32 = 0
     surface: u32 = 0
     xdg: u32 = 0
@@ -70,7 +103,10 @@ pub struct Screen {
     enter: u32 = 0
     frame: u32 = 0
     ready: bool = false
-    slots: Vec<Slot> = []
+    pub slots: Vec<Slot> = []
+    /// The size of the pictures, and what the compositor was told of the window's shape.
+    shown: Option<(i32, i32)> = .None
+    shaped: Option<(i32, i32, i32, f64)> = .None
     memory: u64 = 0
     size: u64 = 0
     context: u64 = 0
@@ -86,7 +122,7 @@ pub struct Screen {
 }
 
 /// Connect and ask for a window. `.None` without a Wayland compositor.
-pub fn Screen.open(path: str, title: str, app: str, width: i32, height: i32) -> Option<Screen> needs { Sys } {
+pub fn Screen.open(path: str, title: str, app: str, width: i32, height: i32, token: str) -> Option<Screen> needs { Sys } {
     let .Some(wire) = Wire.open(path) else { return .None }
     let d = Screen { wire: move wire, width, height }
     d.registry = d.wire.id()
@@ -94,17 +130,21 @@ pub fn Screen.open(path: str, title: str, app: str, width: i32, height: i32) -> 
     d.sync = d.wire.id()
     d.wire.send(1, 0, [d.sync.to_i32()])
     while d.sync != 0 {
-        if !d.wire.flush() || d.wire.wait(-1, 5000) == 0 || !d.wire.receive() { return .None }
+        if !d.wire.flush() || !wait_for([d.wire.fd], 5000)[0] || !d.wire.receive() { return .None }
         while d.wire.next() is .Some(e) {
             if e.from == d.registry && e.code == 0 {
                 let name = e.u()
                 let kind = e.text()
                 let version = e.u()
                 match kind {
-                    "wl_compositor" => d.compositor = bind(mut d, name, kind, std.num.min(version, 4))
+                    "wl_compositor" => d.compositor = bind(mut d, name, kind, std.num.min(version, 6))
                     "wl_shm" => d.shm = bind(mut d, name, kind, 1)
                     "xdg_wm_base" => d.shell = bind(mut d, name, kind, std.num.min(version, 2))
                     "wl_seat" => if d.seat == 0 { d.seat = bind(mut d, name, kind, std.num.min(version, 5)) }
+                    "wl_data_device_manager" => d.clips = bind(mut d, name, kind, std.num.min(version, 3))
+                    "wp_fractional_scale_manager_v1" => d.scales = bind(mut d, name, kind, 1)
+                    "wp_viewporter" => d.views = bind(mut d, name, kind, 1)
+                    "xdg_activation_v1" => d.activation = bind(mut d, name, kind, 1)
                     "wp_cursor_shape_manager_v1" => d.cursors = bind(mut d, name, kind, 1)
                     _ => {}
                 }
@@ -127,6 +167,24 @@ pub fn Screen.open(path: str, title: str, app: str, width: i32, height: i32) -> 
     put_text(mut a, app)
     d.wire.send_bytes(d.top, 3, a)
     d.wire.send(d.top, 8, [360, 460])
+    if d.views != 0 {
+        d.view = d.wire.id()
+        d.wire.send(d.views, 1, [d.view.to_i32(), d.surface.to_i32()])
+        if d.scales != 0 {
+            d.scaler = d.wire.id()
+            d.wire.send(d.scales, 1, [d.scaler.to_i32(), d.surface.to_i32()])
+        }
+    }
+    if d.clips != 0 && d.seat != 0 {
+        d.device = d.wire.id()
+        d.wire.send(d.clips, 1, [d.device.to_i32(), d.seat.to_i32()])
+    }
+    if d.activation != 0 && token != "" {
+        let k: Vec<u8> = []
+        put_text(mut k, token)
+        k.push_u32_le(d.surface)
+        d.wire.send_bytes(d.activation, 2, k)
+    }
     d.wire.send(d.surface, 6, [])
     .Some(d)
 }
@@ -142,22 +200,20 @@ priv fn bind(mut d: Screen, name: u32, kind: str, version: u32) -> u32 {
     id
 }
 
-/// Wait for something to happen, at most until the monotonic time `until` in ms (0: for ever).
-/// `false` when the desktop is gone.
-pub fn Screen.wait(mut d: Screen, until: i64) -> bool needs { Sys, Keys, std.mem.Arena } {
-    if !d.wire.flush() { return false }
-    if d.inputs.len() > 0 { return true }
-    let end = if d.again != 0 && (until == 0 || d.due < until) { d.due } else { until }
-    let ms: i64 = if end == 0 { -1 } else { std.num.max(end - clock_ms(), 0) }
-    if d.wire.wait(-1, ms.to_i32()) & 1 != 0 {
-        if !d.wire.receive() { return false }
-        while d.wire.next() is .Some(e) { if !handle(mut d, move e) { return false } }
-    }
-    if d.again != 0 && clock_ms() >= d.due {
-        d.due = clock_ms() + d.every.to_i64()
-        key_press(mut d, d.again)
-    }
-    d.wire.flush()
+/// Take in what the desktop has to say, once its socket is readable. `false` when it is gone.
+pub fn Screen.read(mut d: Screen) -> bool needs { Sys, Keys, std.mem.Arena } {
+    if !d.wire.receive() { return false }
+    while d.wire.next() is .Some(e) { if !handle(mut d, move e) { return false } }
+    true
+}
+
+/// When the key held down repeats next, 0 for never.
+pub fn Screen.next_repeat(d: Screen) -> i64 { if d.again != 0 { d.due } else { 0 } }
+
+pub fn Screen.repeat_key(mut d: Screen) needs { Sys, Keys } {
+    if d.again == 0 || clock_ms() < d.due { return }
+    d.due = clock_ms() + d.every.to_i64()
+    key_press(mut d, d.again)
 }
 
 /// Milliseconds that only grow.
@@ -182,6 +238,26 @@ priv fn handle(mut d: Screen, move e: Event) -> bool needs { Sys, Keys, std.mem.
         d.ready = true
         d.inputs.push(.Redraw)
     }
+    if e.from == d.scaler && d.scaler != 0 { rescale(mut d, e.u().to_f64() / 120.0) }
+    if e.from == d.surface && e.code == 2 && d.scaler == 0 { rescale(mut d, e.i().to_f64()) }
+    if e.from == d.device && d.device != 0 { clipboard_event(mut d, e.code, e.args.len() >= 4, mut e) }
+    if e.from == d.offer && d.offer != 0 && e.code == 0 {
+        let kind = e.text()
+        if kind == "text/plain;charset=utf-8" || (d.offer_kind == "" && (kind == "UTF8_STRING" || kind == "text/plain")) { d.offer_kind = kind }
+    }
+    if e.from == d.source && d.source != 0 {
+        if e.code == 1 && d.wire.in_fds.len() > 0 {
+            let fd = d.wire.in_fds.remove(0) ?? -1
+            let bytes: Vec<u8> = []
+            for i in 0..d.copied.len() { bytes.push(d.copied.byte(i)) }
+            let _ = Sys.write(fd, bytes)
+            let _ = Sys.close(fd)
+        }
+        if e.code == 2 {
+            d.wire.send(d.source, 1, [])
+            d.source = 0
+        }
+    }
     if e.from == d.top {
         if e.code == 1 { d.inputs.push(.Close) }
         if e.code == 0 { resized(mut d, e.i(), e.i(), e.bytes()) }
@@ -192,21 +268,113 @@ priv fn handle(mut d: Screen, move e: Event) -> bool needs { Sys, Keys, std.mem.
     true
 }
 
+priv fn rescale(mut d: Screen, to: f64) {
+    if to <= 0.0 || to == d.scale { return }
+    d.scale = to
+    d.inputs.push(.Redraw)
+}
+
+/// The clipboard: a new offer, and which offer is the current one.
+priv fn clipboard_event(mut d: Screen, code: u32, full: bool, mut e: Event) {
+    if !full { return }
+    if code == 0 {
+        if d.offer != 0 { d.wire.send(d.offer, 2, []) }
+        d.offer = e.u()
+        d.offer_kind = ""
+    }
+    // Things dragged over the window are left alone.
+    if code == 5 && e.u() == 0 && d.offer != 0 {
+        d.wire.send(d.offer, 2, [])
+        d.offer = 0
+        d.offer_kind = ""
+    }
+}
+
+/// Put text on the clipboard.
+pub fn Screen.offer_text(mut d: Screen, s: str) {
+    if d.device == 0 { return }
+    if d.source != 0 { d.wire.send(d.source, 1, []) }
+    d.source = d.wire.id()
+    d.copied = s.clone()
+    d.wire.send(d.clips, 0, [d.source.to_i32()])
+    for kind in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
+        let k: Vec<u8> = []
+        put_text(mut k, kind)
+        d.wire.send_bytes(d.source, 0, k)
+    }
+    d.wire.send(d.device, 1, [d.source.to_i32(), d.serial.to_i32()])
+}
+
+/// Ask for the text on the clipboard; it arrives in `pasted`.
+pub fn Screen.paste(mut d: Screen) needs { Sys } {
+    if d.source != 0 {
+        d.pasted = .Some(d.copied.clone())
+        return
+    }
+    if d.offer == 0 || d.offer_kind == "" || d.pipe >= 0 { return }
+    let ends: [i32; 2] = [-1, -1]
+    // O_CLOEXEC.
+    if Sys.pipe(mut ends, 0o2000000) != 0 { return }
+    let k: Vec<u8> = []
+    put_text(mut k, d.offer_kind)
+    d.wire.attach(ends[1])
+    d.wire.send_bytes(d.offer, 1, k)
+    d.pipe = ends[0]
+    d.piece = []
+}
+
+/// Read what came through `pipe`.
+pub fn Screen.read_pipe(mut d: Screen) needs { Sys } {
+    let room: [u8; 4096] = [0; 4096]
+    let n = Sys.read(d.pipe, mut room, 4096)
+    if n > 0 { for i in 0..n.to_u64() { d.piece.push(room[i]) } }
+    // No number is a million digits long.
+    if n > 0 && d.piece.len() < 1_000_000 { return }
+    let _ = Sys.close(d.pipe)
+    d.pipe = -1
+    d.pasted = .Some(std.text.from_utf8_lossy(d.piece))
+    d.piece = []
+}
+
 priv fn resized(mut d: Screen, width: i32, height: i32, states: Vec<u8>) {
     if width > 0 && height > 0 {
         d.width = width
         d.height = height
     }
+    let before = (d.active, d.maximized || d.tiled)
     d.active = false
     d.maximized = false
+    d.tiled = false
     let at: u64 = 0
     while at + 4 <= states.len() {
         let s = std.bytes.load_u32_le(states, at)
-        if s == 1 { d.maximized = true }
+        if s == 1 || s == 2 { d.maximized = true }
+        if s >= 5 && s <= 8 { d.tiled = true }
         if s == 4 { d.active = true }
         at += 4
     }
+    if before != (d.active, d.maximized || d.tiled) { for i in 0..d.slots.len() { d.slots[i].bare = true } }
 }
+
+/// How far the window's content is from the edge of its picture.
+pub fn Screen.margin(d: Screen) -> i32 { if d.maximized || d.tiled { 0 } else { MARGIN } }
+
+/// The edges under the pointer that resize the window: 1 top, 2 bottom, 4 left, 8 right.
+pub fn Screen.edge(d: Screen) -> i32 {
+    if d.margin() == 0 { return 0 }
+    let w = d.width.to_f64()
+    let h = d.height.to_f64()
+    let edge: i32 = 0
+    // Corners reach further along the edges.
+    let near = if d.x < 0.0 || d.y < 0.0 || d.x >= w || d.y >= h { 12.0 } else { return 0 }
+    if d.y < near && (d.y < 0.0 || d.x < 0.0 || d.x >= w) { edge |= 1 }
+    if d.y >= h - near && (d.y >= h || d.x < 0.0 || d.x >= w) { edge |= 2 }
+    if d.x < near && (d.x < 0.0 || d.y < 0.0 || d.y >= h) { edge |= 4 }
+    if d.x >= w - near && (d.x >= w || d.y < 0.0 || d.y >= h) { edge |= 8 }
+    edge
+}
+
+pub fn Screen.resize_window(mut d: Screen, edge: i32) { d.wire.send(d.top, 6, [d.seat.to_i32(), d.serial.to_i32(), edge]) }
 
 priv fn devices(mut d: Screen, which: u32) {
     if which & 1 != 0 && d.pointer == 0 {
@@ -223,21 +391,36 @@ priv fn devices(mut d: Screen, which: u32) {
     }
 }
 
-/// Show a cursor: 1 the arrow, 9 the text bar.
-pub fn Screen.cursor(mut d: Screen, shape: i32) { if d.shape != 0 { d.wire.send(d.shape, 1, [d.enter.to_i32(), shape]) } }
+/// Show a cursor: 1 the arrow, 9 the text bar, 18 to 25 those of the edges.
+pub fn Screen.cursor(mut d: Screen, shape: i32) {
+    if d.shape == 0 || d.pointing == shape { return }
+    d.pointing = shape
+    d.wire.send(d.shape, 1, [d.enter.to_i32(), shape])
+}
+
+/// The pointer's place, from the window's corner.
+priv fn place(mut d: Screen, x: f64, y: f64) {
+    d.x = x - d.margin().to_f64()
+    d.y = y - d.margin().to_f64()
+    d.inputs.push(.Move { x: d.x, y: d.y })
+    let shapes: [i32; 11] = [0, 19, 22, 0, 25, 21, 24, 0, 18, 20, 23]
+    let edge = d.edge()
+    if edge > 0 { d.cursor(shapes[edge.to_u64()]) } else if d.pointing > 9 { d.cursor(1) }
+}
 
 priv fn point(mut d: Screen, move e: Event) {
     match e.code {
         0 => {
             d.enter = e.u()
             let _ = e.u()
-            d.inputs.push(.Move { x: e.fixed(), y: e.fixed() })
-            d.cursor(1)
+            d.pointing = 0
+            place(mut d, e.fixed(), e.fixed())
+            if d.pointing == 0 { d.cursor(1) }
         }
         1 => d.inputs.push(.Leave)
         2 => {
             let _ = e.u()
-            d.inputs.push(.Move { x: e.fixed(), y: e.fixed() })
+            place(mut d, e.fixed(), e.fixed())
         }
         3 => {
             let serial = e.u()
@@ -347,16 +530,18 @@ priv fn key_press(mut d: Screen, key: u32) needs { Keys } {
 
 // ---- pictures ------------------------------------------------------------------------------
 
-/// Where to paint the next picture, `width` × `height` pixels of 32 bits. `.None` while the
+/// The slot to paint the next picture in, `picture()` pixels of 32 bits. `.None` while the
 /// compositor holds both buffers, or before the window has a size.
 pub fn Screen.canvas(mut d: Screen) -> Option<u64> needs { Sys } {
     if !d.ready || d.frame != 0 { return .None }
-    let one = d.width.to_u64() * d.height.to_u64() * 4
-    if one != d.size {
+    let (w, h) = d.picture()
+    let one = w.to_u64() * h.to_u64() * 4
+    if d.shown != .Some((w, h)) {
         for s in d.slots { d.wire.send(s.buffer, 0, []) }
         if d.memory != 0 { let _ = Sys.munmap(d.memory, d.size * 2) }
         d.slots = []
         d.size = one
+        d.shown = .Some((w, h))
         let fd = Sys.memfd(c"calc", 1)
         let _ = Sys.ftruncate(fd, (one * 2).to_i64())
         // Readable and writable, shared. The second half costs nothing until it is needed.
@@ -366,27 +551,83 @@ pub fn Screen.canvas(mut d: Screen) -> Option<u64> needs { Sys } {
         d.wire.send(d.shm, 0, [pool.to_i32(), (one * 2).to_i32()])
         for i in 0..2 {
             let buffer = d.wire.id()
-            d.wire.send(pool, 0, [buffer.to_i32(), (one * i).to_i32(), d.width, d.height, d.width * 4, 0])
-            d.slots.push(Slot { buffer, busy: false, at: d.memory + one * i })
+            d.wire.send(pool, 0, [buffer.to_i32(), (one * i).to_i32(), w, h, w * 4, 0])
+            d.slots.push(Slot { buffer, busy: false, at: d.memory + one * i, bare: true })
         }
         d.wire.send(pool, 1, [])
     }
-    for s in d.slots { if !s.busy { return .Some(s.at) } }
+    for i in 0..d.slots.len() { if !d.slots[i].busy { return .Some(i) } }
     .None
 }
 
-/// Show what was painted at `at`.
-pub fn Screen.present(mut d: Screen, at: u64) {
-    for i in 0..d.slots.len() {
-        if d.slots[i].at != at { continue }
-        d.slots[i].busy = true
-        d.wire.send(d.surface, 1, [d.slots[i].buffer.to_i32(), 0, 0])
-        d.wire.send(d.surface, 2, [0, 0, d.width, d.height])
-        d.frame = d.wire.id()
-        d.wire.send(d.surface, 3, [d.frame.to_i32()])
-        d.wire.send(d.surface, 6, [])
+/// The size of a picture, in its own pixels.
+pub fn Screen.picture(d: Screen) -> (i32, i32) {
+    let m = 2 * d.margin()
+    (((d.width + m).to_f64() * d.scale + 0.5).to_i32(), ((d.height + m).to_f64() * d.scale + 0.5).to_i32())
+}
+
+/// Tell the compositor which part of the picture is the window, which hides what is behind it,
+/// and which answers the pointer.
+priv fn shape_window(mut d: Screen) {
+    let m = d.margin()
+    d.wire.send(d.xdg, 3, [m, m, d.width, d.height])
+    let grip = std.num.min(m, 10)
+    for i in 0..2 {
+        let r = d.wire.id()
+        d.wire.send(d.compositor, 1, [r.to_i32()])
+        if i == 0 {
+            d.wire.send(r, 1, [m - grip, m - grip, d.width + 2 * grip, d.height + 2 * grip])
+        } else {
+            let c = if m > 0 { 15 } else { 0 }
+            d.wire.send(r, 1, [m, m + c, d.width, d.height - 2 * c])
+            if c > 0 { d.wire.send(r, 1, [m + c, m, d.width - 2 * c, d.height]) }
+        }
+        d.wire.send(d.surface, if i == 0 { 5 } else { 4 }, [r.to_i32()])
+        d.wire.send(r, 0, [])
+    }
+    if d.view != 0 {
+        d.wire.send(d.view, 2, [d.width + 2 * m, d.height + 2 * m])
+    } else {
+        d.wire.send(d.surface, 8, [d.scale.to_i32()])
     }
 }
+
+/// Show what was painted in a slot.
+pub fn Screen.present(mut d: Screen, i: u64) {
+    let now = (d.width, d.height, d.margin(), d.scale)
+    if d.shaped != .Some(now) {
+        d.shaped = .Some(now)
+        shape_window(mut d)
+    }
+    d.slots[i].busy = true
+    d.slots[i].bare = false
+    d.wire.send(d.surface, 1, [d.slots[i].buffer.to_i32(), 0, 0])
+    let (w, h) = d.picture()
+    d.wire.send(d.surface, 9, [0, 0, w, h])
+    d.frame = d.wire.id()
+    d.wire.send(d.surface, 3, [d.frame.to_i32()])
+    d.wire.send(d.surface, 6, [])
+}
+
+/// Another width, unless the desktop decides it.
+pub fn Screen.widen(mut d: Screen, width: i32) {
+    if d.maximized || d.tiled { return }
+    d.width = width
+    d.inputs.push(.Redraw)
+}
+
+pub fn Screen.close(mut d: Screen) needs { Sys, Keys } {
+    let _ = d.wire.flush()
+    if d.memory != 0 { let _ = Sys.munmap(d.memory, d.size * 2) }
+    if d.pipe >= 0 { let _ = Sys.close(d.pipe) }
+    if d.keys != 0 { Keys.state_drop(d.keys) }
+    if d.keymap != 0 { Keys.keymap_drop(d.keymap) }
+    let _ = Sys.close(d.wire.fd)
+    Sys.free(d.wire.mem)
+}
+
+/// The desktop's own menu for the window.
+pub fn Screen.window_menu(mut d: Screen) { d.wire.send(d.top, 4, [d.seat.to_i32(), d.serial.to_i32(), d.x.to_i32(), d.y.to_i32()]) }
 
 pub fn Screen.move_window(mut d: Screen) { d.wire.send(d.top, 5, [d.seat.to_i32(), d.serial.to_i32()]) }
 pub fn Screen.minimize(mut d: Screen) { d.wire.send(d.top, 13, []) }

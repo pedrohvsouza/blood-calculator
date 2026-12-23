@@ -3,6 +3,9 @@
 import sys, xml.etree.ElementTree as E
 D = sys.argv[1]
 q = lambda s: '"' + s.replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('\u200e', '\\u{200E}').replace('\u200b', '\\u{200B}') + '"'
+ACCEL = {'app.new-window': '<ctrl>N', 'win.close': '<ctrl>W', 'app.quit': '<ctrl>Q', 'app.help': 'F1', 'win.preferences': '<ctrl>comma', 'app.shortcuts': '<ctrl>question',
+         'win.clear': '<ctrl>Escape', 'win.mode::basic': '<ctrl><alt>B', 'win.mode::advanced': '<ctrl><alt>A', 'win.mode::financial': '<ctrl><alt>F',
+         'win.mode::programming': '<ctrl><alt>P', 'win.mode::conversion': '<ctrl><alt>C'}
 LOOK = {'number-button': 1, 'suggested-action': 2, 'operator-button': 3, 'clear-button': 4}
 def props(o): return {p.get('name'): p for p in o.findall('property')}
 def cells(file, grid, name):
@@ -36,3 +39,32 @@ print('@derive(Copy, Eq)\npub enum Grid { Basic, Advanced, Financial, Finc, Digi
 print('/// A button: its cells in its grid, what it shows and says, and what it does. `look` is 1 for digits,\n/// 2 for `=`, 3 for operators, 4 for `C`; `side` 1 shows only without the inverse modifier, 2 only with it.')
 print('pub struct Cell {\n    pub grid: Grid\n    pub x: u64\n    pub y: u64\n    pub w: u64\n    pub h: u64\n    pub text: str\n    pub tip: str\n    pub act: str\n    pub arg: str\n    pub look: u64\n    pub side: u64\n}\n')
 print(f'pub const CELLS: [Cell; {len(rows)}] = [\n' + '\n'.join(rows) + '\n]')
+
+print("""
+/// A financial function's dialog: `fields` are the titles of its entries, one a line.
+pub struct Finance {
+    pub name: str
+    pub title: str
+    pub about: str
+    pub fields: str
+}
+""")
+root = E.parse(f'{D}/buttons-financial.ui').getroot(); rows = []
+for d in root.iter('object'):
+    if d.get('class') != 'AdwDialog': continue
+    page = next(o for o in d.iter('object') if o.get('class') == 'AdwPreferencesPage')
+    fields = [props(o)['title'].text for o in d.iter('object') if o.get('class') == 'AdwEntryRow']
+    rows.append(f'    Finance {{ name: {q(d.get("id"))}, title: {q(props(d)["title"].text)}, about: {q(props(page)["description"].text)}, fields: {q("|".join(fields))} }},')
+print(f'pub const FINANCE: [Finance; {len(rows)}] = [\n' + '\n'.join(rows) + '\n]')
+sections = []
+for s in E.parse(f'{D}/shortcuts-dialog.ui').getroot().iter('object'):
+    if s.get('class') != 'AdwShortcutsSection': continue
+    sections.append(f'    Shortcut {{ keys: "", title: {q(props(s)["title"].text)} }},')
+    for i in s.iter('object'):
+        p = props(i)
+        if i.get('class') != 'AdwShortcutsItem' or (p.get('direction') is not None and p['direction'].text == 'rtl'): continue
+        k = p['accelerator'].text if 'accelerator' in p else ACCEL[p['action-name'].text]
+        for a, b in (('<control>', 'Ctrl+'), ('<ctrl>', 'Ctrl+'), ('<shift>', 'Shift+'), ('<alt>', 'Alt+')): k = k.replace(a, b)
+        sections.append(f'    Shortcut {{ keys: {q(k)}, title: {q(p["title"].text)} }},')
+print('/// A row of the shortcuts dialog; one without `keys` opens a section.\npub struct Shortcut {\n    pub keys: str\n    pub title: str\n}\n')
+print(f'pub const SHORTCUTS: [Shortcut; {len(sections)}] = [\n' + '\n'.join(sections) + '\n]')

@@ -1,50 +1,103 @@
 namespace calc
 
-// The calculator's window: what it shows, where its buttons are, and what they do.
+// A calculator window's contents: what it holds, and how its main view is drawn. Everything is
+// drawn anew for each picture; places that answer the pointer are noted along the way.
 
-pub struct Row2 { entry: Entry, answer: str }
-
-/// A place that answers the pointer.
-struct Spot { x: f64, y: f64, w: f64, h: f64, act: str, arg: str, tip: str }
-
-pub struct Face {
-    pad: Pad
-    set: Settings
-    mode: Mode
-    prog_base: i64 = 10
-    inverse: bool = false
-    rows: Vec<Row2> = []
-    last: str = ""
-    spots: Vec<Spot> = []
-    hover: Option<u64> = .None
-    pressed: Option<u64> = .None
-    x: f64 = -1.0
-    y: f64 = -1.0
-    /// Which page of a panel shows when the window is too narrow for all.
-    page: u64 = 1
-    /// How far the display and the history are scrolled.
-    slide: f64 = 0.0
-    back: f64 = 0.0
-    open: bool = true
+pub struct Past {
+    pub entry: Entry
+    pub answer: str
 }
 
-const REGULAR: u64 = 0
-const BOLD: u64 = 1
-const ITALIC: u64 = 2
+/// A place that answers the pointer. `size` is not 0 for text, which starts at `left`.
+pub struct Spot {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+    act: str
+    arg: str
+    tip: str
+    size: f64 = 0.0
+    font: u64 = 0
+    left: f64 = 0.0
+}
+
+/// What a window asks of the program.
+pub enum Ask { Settings, Names, Rates, FreshRates, NewWindow, Quit, QuitNow, Copy(str), Paste, Open(str), Width(i32), Move, Minimize, Maximize, WindowMenu }
+
+pub struct Face {
+    pub pad: Pad
+    pub set: Settings
+    pub mode: Mode
+    pub prog_base: i64 = 10
+    pub inverse: bool = false
+    pub rows: Vec<Past> = []
+    pub last: str = ""
+    pub browse: i64 = 0
+    pub draft: Option<str> = .None
+    pub spots: Vec<Spot> = []
+    /// The pointer, and the place it was pressed on: what it does and to what.
+    pub x: f64 = -1.0
+    pub y: f64 = -1.0
+    pub pressed: str = ""
+    /// The place the Tab key has reached.
+    pub focus: str = ""
+    /// Which page of a panel shows when the window is too narrow for all.
+    pub page: u64 = 1
+    /// How far the display and the history are scrolled.
+    pub slide: f64 = 0.0
+    pub back: f64 = 0.0
+    /// The layer being drawn; 0 is the window itself.
+    pub level: u64 = 0
+    pub layers: Vec<Layer> = []
+    pub asks: Vec<Ask> = []
+    pub conv: Conv
+    /// Came to the conversion mode from the financial one.
+    pub from_finance: bool = false
+    pub caret: bool = true
+    /// Something has been done in this window.
+    pub busy: bool = false
+    /// When something was last done, and when the pointer came to where it is.
+    pub awake: i64 = 0
+    pub over: i64 = 0
+    /// The text being selected with the pointer, and the last presses.
+    pub drag: str = ""
+    pub clicks: u64 = 0
+    pub last_press: i64 = 0
+    pub last_x: f64 = 0.0
+    pub last_y: f64 = 0.0
+    /// Where the text cursor of the display was drawn.
+    pub seen: f64 = -1.0
+    pub tip: str = ""
+    pub waiting: bool = false
+    pub fetching: bool = false
+    pub open: bool = true
+    pub maximized: bool = false
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+}
+
+pub const REGULAR: u64 = 0
+pub const BOLD: u64 = 1
+pub const ITALIC: u64 = 2
 
 /// CSS pixels of the interface's font: 10 points.
-const EM: f64 = 13.333333333333334
+pub const EM: f64 = 13.333333333333334
+/// How far below its top a line of that size has its baseline.
+pub const BASE: f64 = 14.2529
+
+pub fn half(x: f64) -> f64 { std.f64.floor(x + 0.5) }
 
 /// Text centred the way GTK centres a label: on whole pixels.
-priv fn centred(mut p: Painter, s: str, x: f64, y: f64, w: f64, h: f64, px: f64, font: u64) needs { Draw, Sys, std.mem.Arena } {
+pub fn centred(mut p: Painter, s: str, x: f64, y: f64, w: f64, h: f64, px: f64, font: u64) needs { Draw, Sys, std.mem.Arena } {
     let wide = std.f64.ceil(rich(mut p, s, 0.0, 0.0, px, font, true))
     let rise = p.rise
     let tall = std.f64.ceil(rise + p.fall)
     let _ = rich(mut p, s, x + std.f64.floor((w - wide) / 2.0), y + std.f64.floor((h - tall) / 2.0) + rise, px, font, false)
 }
 
-/// Text with `<i>`, `<sup>` and `<sub>`. Returns its width.
-priv fn rich(mut p: Painter, s: str, x: f64, y: f64, px: f64, font: u64, dry: bool) -> f64 needs { Draw, Sys, std.mem.Arena } {
+/// Text with `<i>`, `<b>`, `<sup>` and `<sub>`. Returns its width.
+pub fn rich(mut p: Painter, s: str, x: f64, y: f64, px: f64, font: u64, dry: bool) -> f64 needs { Draw, Sys, std.mem.Arena } {
     if !s.contains("<") { return p.text(s, x, y, px, font, dry) }
     let at = x
     let (rise, fall) = (0.0f64, 0.0f64)
@@ -54,14 +107,15 @@ priv fn rich(mut p: Painter, s: str, x: f64, y: f64, px: f64, font: u64, dry: bo
         let tag = if piece.contains(">") { piece[0..end].clone() } else { "" }
         match tag {
             "i" => style = ITALIC
-            "/i" => style = font
+            "b" => style = BOLD
+            "/i" | "/b" => style = font
             "sup" => {
                 size = px * 0.6
-                shift = -px * 0.5
+                shift = -px * 0.35
             }
             "sub" => {
                 size = px * 0.6
-                shift = px * 0.2
+                shift = px * 0.075
             }
             "/sup" | "/sub" => {
                 size = px
@@ -82,62 +136,229 @@ priv fn rich(mut p: Painter, s: str, x: f64, y: f64, px: f64, font: u64, dry: bo
     at - x
 }
 
-pub fn Face.draw(mut v: Face, mut p: Painter, w: f64, h: f64, active: bool) needs { Draw, Sys, Mpc, Intl, std.mem.Arena } {
+/// `s`, cut short with `…` to fit `room`.
+pub fn fitted(mut p: Painter, s: str, room: f64, px: f64, font: u64) -> str needs { Draw, Sys, std.mem.Arena } {
+    if p.text(s, 0.0, 0.0, px, font, true) <= room { return s.clone() }
+    let v = chars_of(s)
+    let n = v.len()
+    while n > 0 {
+        n -= 1
+        let cut = "${str_of(v[0..n])}…"
+        if p.text(cut, 0.0, 0.0, px, font, true) <= room { return cut }
+    }
+    "…"
+}
+
+/// `s` in lines no wider than `room`, broken at spaces if `words`.
+pub fn wrapped(mut p: Painter, s: str, room: f64, px: f64, font: u64, words: bool) -> Vec<str> needs { Draw, Sys, std.mem.Arena } {
+    let out: Vec<str> = []
+    let line = ""
+    let pieces: Vec<str> = []
+    if words { pieces = s.replace("\n", " ").split(" ") } else { for c in chars_of(s) { pieces.push(std.text.from_scalar(c)) } }
+    for piece in pieces {
+        let next = if line == "" { piece.clone() } else if words { "$line $piece" } else { "$line$piece" }
+        if line != "" && p.text(next, 0.0, 0.0, px, font, true) > room {
+            out.push(line)
+            next = piece.clone()
+        }
+        line = next
+    }
+    out.push(line)
+    out
+}
+
+// ---- places --------------------------------------------------------------------------------
+
+/// Note a place that does `act` to `arg`. Returns 0, or 1 with the pointer over it, or 2 pressed.
+pub fn Face.touch(mut v: Face, act: str, arg: str, tip: str, x: f64, y: f64, w: f64, h: f64) -> u64 {
+    v.spots.push(Spot { x, y, w, h, act: act.clone(), arg: arg.clone(), tip: tip.clone() })
+    if v.level != v.layers.len() || v.x < x || v.x >= x + w || v.y < y || v.y >= y + h { return 0 }
+    if v.pressed == "" { return 1 }
+    if v.pressed == "$act|$arg" { 2 } else { 0 }
+}
+
+/// The ring around what the Tab key has reached.
+pub fn Face.ring(v: Face, p: Painter, act: str, arg: str, x: f64, y: f64, w: f64, h: f64, r: f64) needs { Draw } {
+    if v.focus == "" || v.level != v.layers.len() || v.focus != "$act|$arg" { return }
+    p.ink(p.look.accent_text, if p.look.contrast { 0.8 } else { 0.5 })
+    p.outline(x, y, w, h, r, 2.0)
+}
+
+/// A flat button with an icon.
+pub fn Face.icon_button(mut v: Face, p: Painter, icon: str, act: str, arg: str, tip: str, x: f64, y: f64, size: f64, on: bool) needs { Draw } {
+    let how = if on { v.touch(act, arg, tip, x, y, size, size) } else { 0 }
+    if how > 0 {
+        p.fg(if how == 2 { 0.16 } else { 0.07 })
+        p.round(x, y, size, size, 9.0)
+    }
+    p.fg(if on { 1.0 } else { p.look.faint * 0.593 })
+    p.icon(icon, x + (size - 16.0) / 2.0, y + (size - 16.0) / 2.0, 16.0, false)
+    v.ring(p, act, arg, x, y, size, size, 9.0)
+}
+
+/// Text being edited, its selection and its cursor. `bold` marks a part in bold.
+pub fn edited(mut p: Painter, text: [u32], cursor: u64, anchor: u64, bold: Option<Span>, x: f64, y: f64, px: f64, font: u64, red: bool, caret: bool) needs { Draw, Sys, std.mem.Arena } {
+    if cursor != anchor {
+        let from = x + width_to(mut p, text, std.num.min(cursor, anchor), bold, px, font)
+        let to = x + width_to(mut p, text, std.num.max(cursor, anchor), bold, px, font)
+        p.ink(if red { p.look.red } else { p.look.accent }, 0.3)
+        p.fill(from, y - px * 1.069, to - from, std.f64.ceil(px * 1.362))
+    }
+    if red { p.ink(p.look.red, 1.0) } else { p.fg(1.0) }
+    let at = x
+    for part in parts(text.len(), bold) {
+        at += p.text(str_of(text[part.0..part.1]), at, y, px, if part.2 { BOLD } else { font }, false)
+    }
+    if caret {
+        let c = width_to(mut p, text, cursor, bold, px, font)
+        p.fill(std.f64.floor(x + c) - 1.0, half(y - px * 1.069), 2.0, std.f64.ceil(px * 1.362))
+    }
+}
+
+/// The stretches of a text and whether each is bold.
+priv fn parts(n: u64, bold: Option<Span>) -> Vec<(u64, u64, bool)> {
+    let .Some(b) = bold else { return [(0, n, false)] }
+    let from = std.num.min(b.from, n)
+    let to = std.num.min(b.to, n)
+    let out: Vec<(u64, u64, bool)> = []
+    if from > 0 { out.push((0, from, false)) }
+    if to > from { out.push((from, to, true)) }
+    if n > to { out.push((to, n, false)) }
+    out
+}
+
+pub fn width_to(mut p: Painter, text: [u32], n: u64, bold: Option<Span>, px: f64, font: u64) -> f64 needs { Draw, Sys, std.mem.Arena } {
+    let sum = 0.0
+    for part in parts(text.len(), bold) {
+        if part.0 >= n { break }
+        sum += p.text(str_of(text[part.0..std.num.min(part.1, n)]), 0.0, 0.0, px, if part.2 { BOLD } else { font }, true)
+    }
+    sum
+}
+
+/// The character nearest to `x` in a text that starts at 0.
+pub fn index_at(mut p: Painter, text: [u32], x: f64, bold: Option<Span>, px: f64, font: u64) -> u64 needs { Draw, Sys, std.mem.Arena } {
+    let before = 0.0
+    for i in 0..text.len() {
+        let after = width_to(mut p, text, i + 1, bold, px, font)
+        if x < (before + after) / 2.0 { return i }
+        before = after
+    }
+    text.len()
+}
+
+// ---- the window ----------------------------------------------------------------------------
+
+pub fn Face.draw(mut v: Face, mut p: Painter, w: f64, h: f64, active: bool) needs { Draw, Sys, Mpc, Intl, Glib, std.mem.Arena } {
+    v.w = w
+    v.h = h
     v.spots = []
-    p.ink(0x222226, 1.0)
+    v.level = 0
+    p.ink(p.look.window, 1.0)
     p.fill(0.0, 0.0, w, h)
+    let converting = v.mode == Mode.Conversion
+    let both = v.mode != Mode.Basic && !converting && v.mode != Mode.Keyboard
+    // From 700 pixels on the panels stand side by side and the display is a card.
     let wide = w >= 700.0
-    let panel = if v.mode == Mode.Keyboard { 0.0 } else { 260.0 }
+    let panel = if v.mode == Mode.Keyboard { 0.0 } else if both && !wide { 268.0 } else { 260.0 }
     let bits = if v.mode == Mode.Programming && wide { 65.0 } else { 0.0 }
-    // The display is a card with margins in a window wider than the largest layout.
-    let card = w > 700.0
-    let room = if card { 676.0 } else { w }
-    let x = if card { std.f64.floor((w - 676.0) / 2.0) } else { 0.0 }
-    let top = if card { 58.0 } else { 46.0 }
-    let foot = h - panel - bits
-    history(mut v, mut p, x, top, room, foot - 69.0 - top, card)
-    display(mut v, mut p, x, foot - 69.0, room, card && bits == 0.0)
-    if panel > 0.0 { buttons(mut v, mut p, w, h - panel, wide) }
+    let left = if wide { std.f64.floor((w - 700.0) / 2.0) } else { 0.0 }
+    let x = if wide { left + 12.0 } else { 0.0 }
+    let room = if wide { 676.0 } else { w }
+    let top = if wide { 58.0 } else { 46.0 }
+    let foot = h - panel - bits - if v.mode == Mode.Keyboard && wide { 12.0 } else { 0.0 }
+    if wide {
+        p.ink(0x000006, 0.03)
+        p.round(x - 1.0, top - 1.0, room + 2.0, foot + bits - top + 2.0, 13.0)
+        p.shadow(x, top, room, foot + bits - top, 12.0, 1.0, 3.0, 1.0, 0.07)
+    }
+    let tall = if v.mode == Mode.Keyboard { 68.0 } else { 69.0f64 }
+    if converting {
+        v.draw_converter(mut p, x, top, room, foot - top, wide, active)
+    } else {
+        history(mut v, mut p, x, top, room, foot - tall - top, wide)
+        display(mut v, mut p, x, foot - tall, room, wide && bits == 0.0, active)
+    }
+    if bits > 0.0 { bits_wide(mut v, mut p, x, foot) }
+    if panel > 0.0 { buttons(mut v, mut p, left, h - panel, if wide { 700.0 } else { w }, wide, both) }
     title_bar(mut v, mut p, w, active)
+    for i in 0..v.layers.len() {
+        v.level = i + 1
+        v.draw_layer(mut p, i, active)
+    }
+    v.level = v.layers.len()
+    v.draw_tip(mut p)
 }
 
 priv fn title_bar(mut v: Face, mut p: Painter, w: f64, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
-    p.ink(0x2e2e32, 1.0)
+    p.ink(if active || p.look.dark { p.look.bar } else { p.look.window }, 1.0)
     p.fill(0.0, 0.0, w, 46.0)
-    let shade: [f64; 5] = [0.31, 0.115, 0.066, 0.033, 0.01]
+    let dark: [f64; 5] = [0.31, 0.115, 0.066, 0.033, 0.01]
     for i in 0..5 {
-        p.ink(0x000000, shade[i])
-        p.fill(0.0, 46.0 + i.to_f64(), w, 1.0)
+        p.ink(0x000006, dark[i] * p.look.shade / 0.36)
+        // Not over the middle of a wide window, whose content lies above it.
+        if w < 700.0 {
+            p.fill(0.0, 46.0 + i.to_f64(), w, 1.0)
+        } else {
+            let left = std.f64.floor((w - 700.0) / 2.0)
+            p.fill(0.0, 46.0 + i.to_f64(), left, 1.0)
+            p.fill(left + 700.0, 46.0 + i.to_f64(), w - left - 700.0, 1.0)
+        }
     }
-    p.ink(0xffffff, if v.pad.can_undo() { 1.0 } else { 0.2965 })
-    p.icon("edit-undo", 15.0, 15.0, 16.0, false)
-    p.ink(0xffffff, if v.pad.can_redo() { 1.0 } else { 0.2965 })
-    p.icon("edit-redo", 55.0, 15.0, 16.0, false)
-    v.spot(6.0, 6.0, 34.0, 34.0, "undo", "", "Undo [Ctrl+Z]")
-    v.spot(46.0, 6.0, 34.0, 34.0, "redo", "", "Redo [Shift+Ctrl+Z]")
+    if p.look.contrast {
+        p.fg(p.look.border)
+        p.fill(0.0, 46.0, w, 1.0)
+    }
+    // The header fades with its window.
+    if !active {
+        Draw.save(p.c)
+        Draw.rect(p.c, 0.0, 0.0, w, 46.0)
+        Draw.clip(p.c)
+        Draw.group(p.c)
+    }
+    if v.mode != Mode.Conversion {
+        v.icon_button(p, "edit-undo", "undo", "", "Undo [Ctrl+Z]", 6.0, 6.0, 34.0, v.pad.can_undo())
+        v.icon_button(p, "edit-redo", "redo", "", "Redo [Shift+Ctrl+Z]", 46.0, 6.0, 34.0, v.pad.can_redo())
+    } else if v.from_finance {
+        v.icon_button(p, "go-previous", "back", "", "Back to Financial Mode", 6.0, 6.0, 34.0, true)
+    }
     let name = intl(mode_title(v.mode))
     let size = std.f64.ceil(p.text(name, 0.0, 0.0, EM, BOLD, true))
     let button = size + 38.0
-    // Centred between the buttons at the ends when the true centre is taken.
-    let left = std.f64.min(std.f64.floor((w - button) / 2.0), w - 160.0 - button)
-    p.ink(0xffffff, 1.0)
-    let _ = p.text(name, left + 9.0, 27.2529, EM, BOLD, false)
+    // Centred, unless the buttons on the right are in the way.
+    let left = std.f64.max(std.f64.min(half((w - button) / 2.0), w - 160.0 - button), 86.0)
+    let how = v.touch("menu", "mode", "Mode Selection", left, 6.0, button, 34.0)
+    let shown = v.showing("mode")
+    if how > 0 || shown {
+        p.fg(if how == 2 || shown { if how == 2 { 0.16 } else { 0.1 } } else { 0.07 })
+        p.round(left, 6.0, button, 34.0, 9.0)
+    }
+    p.fg(1.0)
+    let _ = p.text(name, left + 9.0, 13.0 + BASE, EM, BOLD, false)
     p.icon("pan-down", left + size + 13.0, 15.0, 16.0, false)
-    v.spot(left, 6.0, button, 34.0, "menu", "mode", "Mode Selection")
-    p.icon("open-menu", w - 145.0, 15.0, 16.0, false)
-    v.spot(w - 154.0, 6.0, 34.0, 34.0, "menu", "main", "Main Menu")
-    let names = ["window-minimize", "window-maximize", "window-close"]
+    v.ring(p, "menu", "mode", left, 6.0, button, 34.0, 9.0)
+    if v.showing("main") {
+        p.fg(0.1)
+        p.round(w - 154.0, 6.0, 34.0, 34.0, 9.0)
+    }
+    v.icon_button(p, "open-menu", "menu", "main", "Main Menu", w - 154.0, 6.0, 34.0, true)
+    let names: [str; 3] = ["window-minimize", if v.maximized { "window-restore" } else { "window-maximize" }, "window-close"]
     for i in 0..3 {
         let x = w - 109.0 + 37.0 * i.to_f64()
-        p.ink(0xffffff, if v.over(names[i]) { 0.15 } else { 0.1 })
+        let on = v.touch(names[i], "", "", x - 5.0, 6.0, 34.0, 34.0)
+        p.fg(if on == 2 { 0.3 } else if on == 1 { 0.15 } else { 0.1 })
         p.round(x, 11.0, 24.0, 24.0, 12.0)
-        p.ink(0xffffff, 1.0)
+        p.fg(1.0)
         p.icon(names[i], x + 4.0, 15.0, 16.0, false)
-        v.spot(x - 5.0, 6.0, 34.0, 34.0, names[i], "", "")
+    }
+    if !active {
+        Draw.ungroup(p.c)
+        Draw.paint_alpha(p.c, 0.5)
+        Draw.restore(p.c)
     }
 }
 
-priv fn mode_title(m: Mode) -> str {
+pub fn mode_title(m: Mode) -> str {
     match m {
         .Basic => "Basic"
         .Advanced => "Advanced"
@@ -148,117 +369,266 @@ priv fn mode_title(m: Mode) -> str {
     }
 }
 
-priv fn Face.spot(mut v: Face, x: f64, y: f64, w: f64, h: f64, act: str, arg: str, tip: str) {
-    v.spots.push(Spot { x, y, w, h, act: act.clone(), arg: arg.clone(), tip: tip.clone() })
+/// A menu is open.
+pub fn Face.showing(v: Face, menu: str) -> bool {
+    for l in v.layers { if l.name == menu { return true } }
+    false
 }
 
-/// The pointer was last over a button that does `act`.
-priv fn Face.over(v: Face, act: str) -> bool { v.hover is .Some(i) && i < v.spots.len() && v.spots[i].act == act }
-
 priv fn history(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, h: f64, card: bool) needs { Draw, Sys, std.mem.Arena } {
-    p.ink(0x3d3d40, 1.0)
-    if card {
-        p.round(x, y, w, h + 20.0, 12.0)
-    } else {
-        p.fill(x, y, w, h)
-    }
+    p.ink(p.look.history, 1.0)
+    p.corners(x, y, w, h, if card { 12.0 } else { 0.0 }, 0.0)
+    if v.rows.is_empty() { return }
     Draw.save(p.c)
     Draw.rect(p.c, x, y, w, h)
     Draw.clip(p.c)
     let size = EM * 1.3
-    let all = 37.0 * v.rows.len().to_f64()
-    v.back = std.f64.max(0.0, std.f64.min(v.back, all - h))
-    for i in 0..v.rows.len() {
-        let at = y + h - all + 37.0 * i.to_f64() + v.back
-        if at + 37.0 < y || at > y + h { continue }
-        p.ink(0x212125, 1.0)
-        p.fill(x, at, w, 1.0)
-        p.ink(0xffffff, 1.0)
+    // Seven columns: four for the equation, one for the sign and two for the answer.
+    let inner = w - 34.0
+    let one = std.f64.floor(inner / 7.0)
+    let answer_room = one * 2.0
+    let equation_room = inner - one * 3.0
+    let at = y + h + v.back
+    let all = 0.0
+    for k in 0..v.rows.len() {
+        let i = v.rows.len() - 1 - k
         let equation = v.rows[i].entry.equation.clone()
+        let short = p.text(equation, 0.0, 0.0, size, REGULAR, true) <= equation_room
+        let lines: Vec<str> = if short { [equation.clone()] } else { wrapped(mut p, equation, equation_room, size, REGULAR, false) }
+        let tall = 13.0 + 24.0 * lines.len().to_f64()
+        at -= tall
+        all += tall
+        if at > y + h || at + tall < y { continue }
+        v.spots.push(Spot { x, y: at, w, h: tall, act: "row", arg: "$i", tip: "" })
+        if v.level == v.layers.len() && v.x >= x && v.x < x + w && v.y >= at && v.y < at + tall && v.y >= y && v.y < y + h {
+            p.fg(0.04)
+            p.fill(x, at + 1.0, w, tall - 1.0)
+        }
+        p.line(1.0)
+        p.fill(x, at, w, 1.0)
+        p.fg(1.0)
+        for n in 0..lines.len() { let _ = p.text(lines[n], x + 15.0, at + 25.5293 + 24.0 * n.to_f64(), size, REGULAR, false) }
+        let middle = at + std.f64.floor((tall - 1.0 - 24.0) / 2.0) + 1.0 + 18.5293
         let answer = v.rows[i].answer.clone()
-        let _ = p.text(equation, x + 15.0, at + 26.0, size, REGULAR, false)
-        let wide = p.text(answer, 0.0, 0.0, size, BOLD, true)
-        let _ = p.text(answer, x + w - 19.0 - wide, at + 26.0, size, BOLD, false)
-        v.spot(x, at, w * 0.6, 37.0, "recall", equation, "")
-        v.spot(x + w * 0.6, at, w * 0.4, 37.0, "insert-general", answer, "")
+        let shown = fitted(mut p, answer, answer_room, size, BOLD)
+        let wide = std.f64.ceil(p.text(shown, 0.0, 0.0, size, BOLD, true))
+        let _ = p.text(shown, x + w - 19.0 - wide, middle, size, BOLD, false)
+        p.fg(p.look.dim)
+        let sign = std.f64.ceil(p.text("=", 0.0, 0.0, size, REGULAR, true))
+        let _ = p.text("=", x + 15.0 + equation_room + std.f64.floor((one - sign) / 2.0), middle, size, REGULAR, false)
+        let from = std.f64.max(at, y)
+        let seen = std.f64.min(at + tall, y + h) - from
+        let _ = v.touch("recall", equation, equation, x, from, equation_room + 15.0, seen)
+        let _ = v.touch("answer", answer, answer, x + w - 19.0 - answer_room, from, answer_room + 19.0, seen)
     }
+    // Scrolling stops at the oldest entry.
+    v.back = std.f64.clamp(v.back, 0.0, std.f64.max(all - h, 0.0))
     Draw.restore(p.c)
+    if all > h { bar(v, p, x + w - 6.0, y + 3.0, h - 6.0, (all - h - v.back) / all, h / all) }
 }
 
-priv fn display(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, round: bool) needs { Draw, Sys, std.mem.Arena } {
-    p.ink(0x212125, 1.0)
+/// A thin scroll bar, while the pointer is near.
+pub fn bar(v: Face, p: Painter, x: f64, y: f64, h: f64, from: f64, part: f64) needs { Draw } {
+    if v.x < x - 40.0 || v.x > x + 6.0 || v.y < y || v.y > y + h { return }
+    let long = std.f64.max(h * part, 26.0)
+    p.fg(if p.look.contrast { 0.4 } else { 0.2 })
+    p.round(x, y + std.f64.min(h * from, h - long), 3.0, long, 1.5)
+}
+
+priv fn display(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, rounded: bool, active: bool) needs { Draw, Sys, Mpc, std.mem.Arena } {
+    let osk = v.mode == Mode.Keyboard
+    p.ink(p.look.card, 1.0)
+    p.corners(x, y, w, if osk { 68.0 } else { 69.0 }, 0.0, if rounded { 12.0 } else { 0.0 })
+    p.line(1.0)
     p.fill(x, y, w, 1.0)
-    p.ink(0x333337, 1.0)
-    if round {
-        p.round(x, y + 1.0, w, 68.0, 12.0)
-        p.fill(x, y + 1.0, w, 30.0)
-    } else {
-        p.fill(x, y + 1.0, w, 68.0)
-    }
     let size = EM * 1.4
-    let base = y + 29.0
-    let room = w - 46.0
-    let s = v.pad.display()
+    let room = if osk { w } else { w - 46.0 }
     let error = v.pad.status != ""
-    let cut = str_of(v.pad.text[0..v.pad.cursor])
-    let font = if v.pad.is_result() { BOLD } else { REGULAR }
-    let caret = p.text(cut, 0.0, 0.0, size, font, true)
-    let all = p.text(s, 0.0, 0.0, size, font, true)
-    if caret - v.slide > room - 16.0 { v.slide = caret - room + 16.0 }
-    if caret - v.slide < 0.0 { v.slide = caret }
-    if all < room - 16.0 { v.slide = 0.0 }
+    let bold = v.pad.ans_at
+    let caret = width_to(mut p, v.pad.text, v.pad.cursor, bold, size, REGULAR)
+    let all = width_to(mut p, v.pad.text, v.pad.text.len(), bold, size, REGULAR)
+    let margin = if osk { 28.0 } else { 15.0 }
+    if caret != v.seen {
+        v.seen = caret
+        if caret - v.slide > room - margin { v.slide = caret - room + margin }
+        if caret < v.slide { v.slide = std.f64.max(caret - 14.0, 0.0) }
+    }
+    v.slide = std.f64.min(v.slide, std.f64.max(all - room + margin, 0.0))
     Draw.save(p.c)
-    Draw.rect(p.c, x, y, room, 46.0)
+    Draw.rect(p.c, x, y + 1.0, room, 45.0)
     Draw.clip(p.c)
     let left = x + 14.0 - v.slide
-    if v.pad.has_selection() {
-        let from = p.text(str_of(v.pad.text[0..std.num.min(v.pad.cursor, v.pad.anchor)]), 0.0, 0.0, size, font, true)
-        let to = p.text(str_of(v.pad.text[0..std.num.max(v.pad.cursor, v.pad.anchor)]), 0.0, 0.0, size, font, true)
-        p.ink(if error { 0xff938c } else { 0x3584e4 }, 0.3)
-        p.fill(left + from, y + 9.0, to - from, 26.0)
-    }
-    p.ink(if error { 0xff938c } else { 0xffffff }, 1.0)
-    let _ = p.text(s, left, base, size, font, false)
-    p.ink(0xffffff, 1.0)
-    p.fill(std.f64.floor(left + caret) - 1.0, y + 9.0, 2.0, 26.0)
+    let typing = v.layers.is_empty() && active
+    edited(mut p, v.pad.text, v.pad.cursor, v.pad.anchor, bold, left, y + 28.95, size, REGULAR, error, typing && v.caret)
     Draw.restore(p.c)
-    p.icon("edit-clear", x + w - 31.0, y + 16.0, 16.0, false)
-    v.spot(x + w - 40.0, y + 7.0, 34.0, 34.0, "backspace", "", "Backspace")
-    v.spot(x, y, room, 46.0, "place-cursor", "", "")
-    if error {
-        p.ink(0xff938c, 1.0)
-        let status = v.pad.status.clone()
-        let _ = p.text(status, x + 13.0, y + 61.0, EM * 0.9, REGULAR, false)
+    v.spots.push(Spot { x, y: y + 1.0, w: room, h: 45.0, act: "text", arg: "display", tip: "", size, font: REGULAR, left })
+    if !osk {
+        let how = v.touch("backspace", "", "Backspace", x + w - 40.0, y + 7.0, 34.0, 34.0)
+        if how > 0 {
+            p.fg(if how == 2 { 0.16 } else { 0.07 })
+            p.round(x + w - 40.0, y + 7.0, 34.0, 34.0, 17.0)
+        }
+        if error { p.ink(p.look.red, 1.0) } else { p.fg(1.0) }
+        p.icon("edit-clear", x + w - 31.0, y + 16.0, 16.0, false)
+    }
+    let status = if error { v.pad.status.clone() } else if v.mode == Mode.Programming { v.bases() } else { "" }
+    if status != "" {
+        if error { p.ink(p.look.red, 1.0) } else { p.fg(1.0) }
+        let shown = fitted(mut p, status, w - 24.0, EM, REGULAR)
+        let _ = p.text(shown, x + 12.0, y + 47.0 + BASE, EM, REGULAR, false)
+    }
+}
+
+// ---- bits ----------------------------------------------------------------------------------
+
+/// The number shown as bits. The second is how wide a float they make (0 for a whole number),
+/// the third whether it is negative. `.None` when it has no bits to show.
+priv fn number_bits(mut v: Face) -> Option<(u64, u64, bool)> needs { Mpc } {
+    let mark = v.pad.e.m.mark()
+    let out: Option<(u64, u64, bool)> = .None
+    if v.pad.number() is .Some(x) && !x.is_complex() {
+        if v.pad.e.m.is_float(x) {
+            if v.pad.word == 64 { out = .Some((x.to_f64_bits(), 64, false)) }
+            if v.pad.word == 32 { out = .Some((x.to_f32_bits().to_u64(), 32, false)) }
+        } else {
+            out = .Some((if x.is_negative() { x.to_i64().to_u64() } else { x.to_u64() }, 0, x.is_negative()))
+        }
+    }
+    v.pad.e.m.release(mark)
+    out
+}
+
+/// The number in the other bases.
+priv fn Face.bases(mut v: Face) -> str needs { Mpc } {
+    if v.pad.is_empty() || v.pad.is_unfinished() { return "" }
+    let .Some(n) = number_bits(mut v) else { return "" }
+    if n.1 != 0 { return "" }
+    let sign = if n.2 { "−" } else { "" }
+    let size = if n.2 { (n.0 ^ std.u64.MAX) + 1 } else { n.0 }
+    let out: Vec<str> = []
+    if v.prog_base != 8 { out.push("$sign${in_base(size, 8)}₈") }
+    if v.prog_base != 10 { out.push("$sign${size}₁₀") }
+    if v.prog_base != 16 { out.push("$sign${in_base(size, 16)}₁₆") }
+    std.text.join(out, " ")
+}
+
+pub fn in_base(n: u64, base: u64) -> str {
+    if n == 0 { return "0" }
+    let out = ""
+    let rest = n
+    while rest > 0 {
+        out = "${hex_digit((rest % base).to_i64())}$out"
+        rest = rest / base
+    }
+    out
+}
+
+/// One bit as a button.
+priv fn bit(mut v: Face, mut p: Painter, i: u64, n: Option<(u64, u64, bool)>, x: f64, y: f64, w: f64, h: f64, px: f64) needs { Draw, Sys, std.mem.Arena } {
+    let (bits, float, _) = n ?? (0, 0, false)
+    let on = n is .Some(_) && i < v.pad.word
+    let how = if on { v.touch("toggle-bit", "$i", "", x, y, w, h) } else { 0 }
+    if how > 0 {
+        p.fg(if how == 2 { 0.16 } else { 0.07 })
+        p.round(x, y, w, h, std.f64.min(9.0, w / 2.0))
+    }
+    // The exponent of a float has the accent's colour, and its sign is dim.
+    let exponent = float > 0 && i < float - 1 && i >= if float == 64 { 52 } else { 23 }
+    let a = if !on { p.look.faint } else if float > 0 && i == float - 1 { p.look.dim } else { 1.0 }
+    if exponent { p.ink(p.look.accent_text, a) } else { p.fg(a) }
+    centred(mut p, if bits >> i & 1 == 1 { "1" } else { "0" }, x, y, w, h, px, BOLD)
+}
+
+/// Two rows of 32 bits under the display.
+priv fn bits_wide(mut v: Face, mut p: Painter, x: f64, y: f64) needs { Draw, Sys, Mpc, std.mem.Arena } {
+    p.ink(p.look.card, 1.0)
+    p.corners(x, y, 676.0, 65.0, 0.0, 12.0)
+    p.line(1.0)
+    p.fill(x, y, 676.0, 1.0)
+    p.ink(0x000006, 0.05)
+    p.fill(x, y, 676.0, 3.0)
+    let n = number_bits(mut v)
+    let starts: [f64; 8] = [46.0, 120.0, 190.0, 260.0, 360.0, 430.0, 500.0, 570.0]
+    let labels: [str; 6] = ["63", "47", "32", "31", "15", "0"]
+    for i in 0..64 {
+        let k = i % 32
+        let cell = if k < 4 { 16.0 } else { 15.0f64 }
+        let row = y + if i < 32 { 7.0 } else { 33.0 }
+        bit(mut v, mut p, 63 - i, n, x + starts[k / 4] + cell * (k % 4).to_f64(), row, cell, 26.0, EM)
+    }
+    p.fg(p.look.dim * if n is .None { p.look.faint } else { 1.0 })
+    let at: [f64; 3] = [18.0, 332.0, 642.0]
+    for i in 0..6 {
+        let wide = std.f64.ceil(p.text(labels[i], 0.0, 0.0, EM, REGULAR, true))
+        let _ = p.text(labels[i], x + at[i % 3] + 16.0 - wide, y + if i < 3 { 10.0 } else { 36.0 } + BASE, EM, REGULAR, false)
+    }
+}
+
+/// Four rows of 16 bits in place of the buttons.
+priv fn bits_narrow(mut v: Face, mut p: Painter, y: f64, w: f64) needs { Draw, Sys, Mpc, std.mem.Arena } {
+    let n = number_bits(mut v)
+    let gap = std.f64.floor(w / 40.0)
+    let room = w - 12.0 - 3.0 * gap
+    let cell = std.f64.floor(room / 16.0)
+    let extra = (room - 16.0 * cell).to_u64()
+    for row in 0..4 {
+        let at = 6.0
+        let top = y + 59.0 * row.to_f64()
+        for i in 0..16 {
+            let wide = cell + if i < extra { 1.0 } else { 0.0 }
+            bit(mut v, mut p, 63 - row * 16 - i, n, at, top, wide, 40.0, EM * 1.2)
+            at += wide + if i % 4 == 3 { gap } else { 0.0 }
+        }
+        p.fg(p.look.dim * if n is .None { p.look.faint } else { 1.0 })
+        let high = "${63 - row * 16}"
+        let low = "${48 - row * 16}"
+        let _ = p.text(high, 22.0, top + 40.0 + BASE, EM, REGULAR, false)
+        let wide = std.f64.ceil(p.text(low, 0.0, 0.0, EM, REGULAR, true))
+        let _ = p.text(low, w - 22.0 - wide, top + 40.0 + BASE, EM, REGULAR, false)
     }
 }
 
 // ---- buttons -------------------------------------------------------------------------------
 
-priv fn buttons(mut v: Face, mut p: Painter, w: f64, y: f64, wide: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
-    if w <= 700.0 {
+priv fn buttons(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, wide: bool, both: bool) needs { Draw, Sys, Mpc, Intl, std.mem.Arena } {
+    if !wide {
         // The shadow of the display above.
         let below: [f64; 4] = [0.12, 0.06, 0.05, 0.02]
         for i in 0..4 {
-            p.ink(0x000000, below[i])
+            p.ink(0x000006, below[i])
             p.fill(0.0, y + i.to_f64(), w, 1.0)
         }
     }
-    let both = v.mode != Mode.Basic && v.mode != Mode.Conversion
     let right: Grid = if v.mode == Mode.Programming { .Digits } else if v.mode == Mode.Conversion { .Convert } else { .Basic }
     let left: Grid = match v.mode {
         .Financial => .Financial
         .Programming => .Bitwise
         _ => .Advanced
     }
-    let at = std.f64.max(0.0, std.f64.floor((w - 700.0) / 2.0))
-    let full = std.f64.min(w, 700.0)
     if both && wide {
-        let half = (full - 28.0) / 2.0
-        grid(mut v, mut p, left, at + 12.0, y + 12.0, half, 236.0)
-        grid(mut v, mut p, right, at + 16.0 + half, y + 12.0, half, 236.0)
-    } else {
-        grid(mut v, mut p, if both && v.page == 0 { left } else { right }, at + 12.0, y + 12.0, full - 24.0, 236.0)
+        grid(mut v, mut p, left, x + 12.0, y + 12.0, 336.0, 236.0)
+        grid(mut v, mut p, right, x + 352.0, y + 12.0, 336.0, 236.0)
+        return
     }
+    if !both { return grid(mut v, mut p, right, x + 12.0, y + 12.0, w - 24.0, 236.0) }
+    let pages: u64 = if v.mode == Mode.Programming { 3 } else { 2 }
+    if v.page >= pages { v.page = 1 }
+    if v.page == 2 { bits_narrow(mut v, mut p, y + 12.0, w) } else { grid(mut v, mut p, if v.page == 0 { left } else { right }, 12.0, y + 12.0, w - 24.0, 236.0) }
+    for i in 0..pages {
+        let at = w / 2.0 + 3.0 + 15.0 * (i.to_f64() - (pages - 1).to_f64() / 2.0)
+        let here = i == v.page
+        let _ = v.touch("page", "$i", "", at - 7.0, y + 249.0, 15.0, 19.0)
+        p.fg(if here { 0.9 } else { 0.3 })
+        let r = if here { 4.0 } else { 3.1f64 }
+        p.round(at - r, y + 258.0 - r, 2.0 * r, 2.0 * r, r)
+    }
+}
+
+/// Where `n` columns or rows in `room` start, 4 pixels apart; the first ones take what is left over.
+priv fn start(room: f64, n: u64, i: u64) -> f64 {
+    let each = std.f64.floor((room - 4.0 * (n - 1).to_f64()) / n.to_f64())
+    let extra = room - 4.0 * (n - 1).to_f64() - each * n.to_f64()
+    (each + 4.0) * i.to_f64() + std.f64.min(i.to_f64(), extra)
 }
 
 priv fn grid(mut v: Face, mut p: Painter, which: Grid, x: f64, y: f64, w: f64, h: f64) needs { Draw, Sys, Intl, std.mem.Arena } {
@@ -269,227 +639,131 @@ priv fn grid(mut v: Face, mut p: Painter, which: Grid, x: f64, y: f64, w: f64, h
         .Dec => (3u64, 3u64)
         _ => (5u64, 5u64)
     }
-    let cw = (w - 4.0 * (columns - 1).to_f64()) / columns.to_f64()
-    let ch = (h - 4.0 * (lines - 1).to_f64()) / lines.to_f64()
     for i in 0..CELLS.len() {
+        if CELLS[i].grid != which { continue }
         let c = CELLS[i]
-        if c.grid != which || (c.side == 1 && v.inverse) || (c.side == 2 && !v.inverse) { continue }
-        let bx = std.f64.floor(x + (cw + 4.0) * c.x.to_f64() + 0.5)
-        let by = y + (ch + 4.0) * c.y.to_f64()
-        let bw = std.f64.floor(x + (cw + 4.0) * (c.x + c.w).to_f64() + 0.5) - 4.0 - bx
-        let bh = (ch + 4.0) * c.h.to_f64() - 4.0
-        if c.act == "place" {
-            let inner: Option<Grid> = match c.arg {
-                "finc_buttons" => .Some(.Finc)
-                "hex_buttons" => if v.mode == Mode.Programming { .Some(.Hex) } else { .None }
-                "dec_buttons" => .Some(.Dec)
-                _ => .None
-            }
-            if inner is .Some(g) { grid(mut v, mut p, g, bx, by, bw, bh) }
+        // On the panel of the conversion mode `side` has nothing to do with the inverse key.
+        if which != Grid.Convert && ((c.side == 1 && v.inverse) || (c.side == 2 && !v.inverse)) { continue }
+        let bx = x + start(w, columns, c.x)
+        let by = y + start(h, lines, c.y)
+        let bw = x + start(w, columns, c.x + c.w) - 4.0 - bx
+        let bh = y + start(h, lines, c.y + c.h) - 4.0 - by
+        if c.act != "place" {
+            button(mut v, mut p, c, bx, by, bw, bh)
             continue
         }
-        button(mut v, mut p, c, bx, by, bw, bh)
+        let bases = v.mode == Mode.Programming || v.conv.is("numberbase")
+        let inner: Option<Grid> = match c.arg {
+            "finc_buttons" => .Some(.Finc)
+            "hex_buttons" => if bases { .Some(.Hex) } else { .None }
+            "dec_buttons" => if bases { .None } else { .Some(.Dec) }
+            _ => .None
+        }
+        if inner is .Some(g) { grid(mut v, mut p, g, bx, by, bw, bh) } else if c.arg == "calc_mutable_button" { v.unit_button(mut p, bx, by, bw, bh) }
     }
 }
 
-priv fn button(mut v: Face, mut p: Painter, c: Cell, x: f64, y: f64, w: f64, h: f64) needs { Draw, Sys, Intl, std.mem.Arena } {
-    let off = which_base(c) >= v.prog_base && v.mode == Mode.Programming && c.act == "insert-digit"
-    let here = v.x >= x && v.x < x + w && v.y >= y && v.y < y + h && !off
-    let down = here && v.pressed is .Some(_)
-    let on = (c.act == "inverse" && v.inverse) || (c.arg == "superscript" && v.pad.mode == Script.Super) || (c.arg == "subscript" && v.pad.mode == Script.Sub)
-    let accent = c.act == "inverse" || c.side == 2
-    let light = if down || on { 0.3 } else if here { 0.15 } else { 0.1 }
-    if c.look == 2 {
-        p.ink(0x3584e4, 1.0)
-        p.round(x, y, w, h, 9.0)
-        p.ink(if down { 0x000000 } else { 0xffffff }, if down { 0.2 } else if here { 0.1 } else { 0.0 })
-    } else if accent {
-        p.ink(0x81d0ff, light + 0.05)
-    } else {
-        p.ink(0xffffff, if off { 0.05 } else if c.look == 1 { light + if here || down { 0.05 } else { 0.1 } } else { light })
+/// The digit a button writes, or -1.
+priv fn digit_on(c: Cell) -> i64 { if c.act == "insert-digit" { (std.text.parse_u64(c.arg) ?? 0).to_i64() } else { -1 } }
+
+pub fn button(mut v: Face, mut p: Painter, c: Cell, x: f64, y: f64, w: f64, h: f64) needs { Draw, Sys, Intl, std.mem.Arena } {
+    let base = if v.mode == Mode.Programming { v.prog_base } else if v.mode == Mode.Conversion { v.conv.base() } else { 10 }
+    let off = digit_on(c) >= base || c.act == "nothing"
+    let arg = c.arg.clone()
+    if c.act == "insert-exponent" && v.mode == Mode.Programming && (arg == "10" || arg == "2") {
+        // Ten and two as the base in use writes them.
+        arg = match v.prog_base {
+            2 => if arg == "10" { "1010" } else { "10" }
+            8 => if arg == "10" { "12" } else { arg }
+            16 => if arg == "10" { "A" } else { arg }
+            _ => arg
+        }
     }
-    p.round(x, y, w, h, 9.0)
-    p.ink(if accent { 0x81d0ff } else { 0xffffff }, if off { 0.5 } else { 1.0 })
-    let text = match c.arg {
-        "base" => intl(match v.prog_base {
-            2 => "Binary"
-            8 => "Octal"
-            16 => "Hexadecimal"
-            _ => "Decimal"
-        })
+    let how = if off { 0 } else { v.touch(c.act, arg, c.tip, x, y, w, h) }
+    let on = (c.act == "inverse" && v.inverse) || (arg == "superscript" && v.pad.mode == Script.Super) || (arg == "subscript" && v.pad.mode == Script.Sub) || (c.act == "menu" && v.showing(arg))
+    let accent = c.act == "inverse" || c.side == 2
+    if c.look == 2 {
+        p.ink(p.look.accent, 1.0)
+        p.round(x, y, w, h, 9.0)
+        if how > 0 {
+            if how == 2 { p.ink(0x000006, 0.2) } else { p.ink(0xffffff, 0.1) }
+            p.round(x, y, w, h, 9.0)
+        }
+        p.ink(0xffffff, 1.0)
+    } else {
+        let more = if c.look == 1 { 0.1 } else { 0.0f64 }
+        let light = if off { 0.05 + more / 2.0 } else if how == 2 { 0.3 + more / 2.0 } else if on { if how == 1 { 0.35 } else { 0.3 } } else if how == 1 { 0.15 + more } else { 0.1 + more }
+        if accent { p.ink(p.look.accent_text, light) } else { p.fg(light) }
+        p.round(x, y, w, h, 9.0)
+        if p.look.contrast {
+            p.fg(p.look.border)
+            p.outline(x, y, w, h, 9.0, 1.0)
+        }
+        if accent { p.ink(p.look.accent_text, 1.0) } else { p.fg(if off { p.look.faint } else { 1.0 }) }
+    }
+    let text = match arg {
+        "base" => intl(base_title(v.prog_base))
         "word_size" => fill(intl_n("%d-bit", "%d-bit", v.pad.word), "${v.pad.word}")
         _ => if c.act == "insert-numeric-point" {
             v.pad.f.radix.clone()
         } else if c.act == "set-angle-units" {
-            intl(match v.set.angle {
-                .Degrees => "Deg"
-                .Radians => "Rad"
-                .Gradians => "Grad"
-            })
-        } else if c.text == "" { "" } else { intl(c.text) }
+            let short: [str; 3] = ["Rad", "Deg", "Grad"]
+            short[angle_index(v.set.angle)].clone()
+        } else {
+            c.text.clone()
+        }
     }
+    if c.act == "currency-conversion" { text = intl(text) }
     let (px, font) = if c.look == 1 || c.look == 4 { (EM * 1.2, BOLD) } else if c.look > 1 { (EM * 1.6, REGULAR) } else { (EM * 1.1, REGULAR) }
     let menu = c.act == "menu"
-    if c.act == "backspace" { p.icon("edit-clear", x + std.f64.floor(w / 2.0) - 8.0, y + 14.0, 16.0, false) }
-    centred(mut p, text, x + 4.0, y + 2.0, if menu { w - 28.0 } else { w - 8.0 }, h - 4.0, px, font)
-    if menu { p.icon("pan-down", x + w - 20.0, y + 14.0, 16.0, false) }
-    if !off { v.spot(x, y, w, h, c.act, c.arg, c.tip) }
+    if c.act == "backspace" { p.icon("edit-clear", x + 4.0 + std.f64.floor((w - 24.0) / 2.0), y + 14.0, 16.0, false) }
+    if text != "" { centred(mut p, text, x + 4.0, y + 2.0, if menu { w - 28.0 } else { w - 8.0 }, h - 4.0, px, font) }
+    if menu { p.icon("pan-up", x + w - 20.0, y + 14.0, 16.0, true) }
+    v.ring(p, c.act, arg, x, y, w, h, 9.0)
 }
 
-/// The digit a button writes, or -1.
-priv fn which_base(c: Cell) -> i64 { if c.act == "insert-digit" { (std.text.parse_u64(c.arg) ?? 0).to_i64() } else { -1 } }
-
-// ---- doing ---------------------------------------------------------------------------------
-
-pub fn Face.act(mut v: Face, name: str, arg: str) needs { Mpc, Intl } {
-    match name {
-        "insert-general" => v.pad.insert(arg)
-        "insert-digit" => v.pad.digit(std.text.parse_u64(arg) ?? 0)
-        "insert-brackets" => {
-            let at = arg.find(" ") ?? 0
-            v.pad.brackets(arg[0..at], arg[at + 1..])
-        }
-        "insert-alpha" => v.pad.name(arg)
-        "insert-function" => v.pad.function(arg, false)
-        "insert-symbol-before" => v.pad.symbol(arg, false)
-        "insert-symbol-after" => v.pad.symbol(arg, true)
-        "insert-exponent" => v.pad.exponent(arg)
-        "insert-numeric-point" => v.pad.point()
-        "subtract" => v.pad.minus()
-        "square" => v.pad.square()
-        "nth-root" => v.pad.nth_root()
-        "logarithm" => v.pad.logarithm()
-        "undo" => v.pad.undo()
-        "redo" => v.pad.redo()
-        "clear" => v.pad.clear()
-        "backspace" => v.pad.backspace()
-        "solve" => v.pad.solve()
-        "factorize" => v.pad.factorize()
-        "recall" => v.pad.set_text(arg)
-        "inverse" => v.inverse = !v.inverse
-        "set-number-mode" => {
-            let want: Script = if arg == "superscript" { .Super } else { .Sub }
-            if v.pad.mode == want {
-                v.pad.set_mode(.Normal)
-            } else {
-                v.pad.set_mode(want)
-                if !v.pad.has_selection() { v.pad.trim_before() }
-            }
-        }
-        "set-angle-units" => {
-            v.set.angle = angle_at((angle_index(v.set.angle) + 2) % 3)
-            v.pad.adopt(v.set)
-        }
-        "mode" => if mode_named(arg) is .Some(m) { v.show_mode(m) }
-        "window-close" => v.open = false
-        _ => {}
-    }
-    // Solved lines go up into the history.
-    let done = v.pad.done
-    v.pad.done = []
-    for e in move done {
-        if v.last == e.equation { continue }
-        v.last = e.equation.clone()
-        let mark = v.pad.e.m.mark()
-        let k = e.answer.clone()
-        let x = v.pad.e.m.load(k)
-        let base = v.pad.f.show_base
-        v.pad.f.show_base = e.base
-        let answer = v.pad.f.text(mut v.pad.e.m, x)
-        v.pad.f.show_base = base
-        v.pad.e.m.release(mark)
-        v.rows.push(Row2 { entry: move e, answer })
-        v.back = 0.0
+pub fn base_title(base: i64) -> str {
+    match base {
+        2 => "Binary"
+        8 => "Octal"
+        16 => "Hexadecimal"
+        _ => "Decimal"
     }
 }
 
-pub fn Face.show_mode(mut v: Face, m: Mode) needs { Mpc, Intl } {
-    v.mode = m
-    let base: i64 = if m == Mode.Programming { v.prog_base } else { 10 }
-    if v.pad.f.base != base { v.pad.set_base(base) }
+// ---- tooltips ------------------------------------------------------------------------------
+
+/// The tooltip of what is under the pointer, once it has rested there.
+priv fn Face.draw_tip(mut v: Face, mut p: Painter) needs { Draw, Sys, Intl, std.mem.Arena } {
+    if v.tip == "" { return }
+    let .Some(i) = v.under() else { return }
+    let s = if v.spots[i].act == "set-angle-units" {
+        let long: [str; 3] = ["Radians", "Degrees", "Gradians"]
+        fill(intl("Angle Unit: %s"), intl(long[angle_index(v.set.angle)]))
+    } else if v.spots[i].act == "recall" || v.spots[i].act == "answer" {
+        v.spots[i].tip.clone()
+    } else {
+        intl(v.spots[i].tip)
+    }
+    let shown = fitted(mut p, s, v.w - 34.0, EM, REGULAR)
+    let wide = std.f64.ceil(p.text(shown, 0.0, 0.0, EM, REGULAR, true)) + 22.0
+    let middle = v.spots[i].x + v.spots[i].w / 2.0
+    let x = std.f64.clamp(half(middle - wide / 2.0), 0.0, std.f64.max(v.w - wide, 0.0))
+    let y = v.spots[i].y + v.spots[i].h + 6.0
+    if y + 33.0 > v.h { y = v.spots[i].y - 39.0 }
+    p.ink(0x000006, 0.8)
+    p.round(x, y, wide, 33.0, 9.0)
+    p.ink(0xffffff, 0.1)
+    p.outline(x, y, wide, 33.0, 9.0, 1.0)
+    p.ink(0xffffff, 1.0)
+    let _ = p.text(shown, x + 11.0, y + 7.0 + BASE, EM, REGULAR, false)
 }
 
-/// A key of the display.
-pub fn Face.key(mut v: Face, pressed: u32, scalar: u32, held: u32) needs { Mpc, Intl } {
-    let pad = keypad_digit(pressed)
-    let key = if pad != 0 && scalar == 0 { 0 } else { pressed }
-    let ctrl = held & HELD_CTRL != 0
-    let alt = held & HELD_ALT != 0
-    if key == 0xFF1B { return v.act("clear", "") }
-    if key == 0xFF0D || key == 0xFF8D || ((key == '=' || key == 0xFFBD) && !v.pad.wants_equals()) { return v.act("solve", "") }
-    if key == 0xFF08 { return v.act("backspace", "") }
-    if is_point_key(key) { return v.act("insert-numeric-point", "") }
-    if key == 0xFF51 || key == 0xFF53 || key == 0xFF50 || key == 0xFF57 {
-        let to = match key {
-            0xFF51 => if v.pad.cursor > 0 { v.pad.cursor - 1 } else { 0 }
-            0xFF53 => std.num.min(v.pad.cursor + 1, v.pad.text.len())
-            0xFF50 => 0
-            _ => v.pad.text.len()
-        }
-        v.pad.cursor = to
-        if held & HELD_SHIFT == 0 { v.pad.anchor = to }
-        return
+/// The place under the pointer, the topmost first.
+pub fn Face.under(v: Face) -> Option<u64> {
+    for k in 0..v.spots.len() {
+        let i = v.spots.len() - 1 - k
+        if v.x >= v.spots[i].x && v.x < v.spots[i].x + v.spots[i].w && v.y >= v.spots[i].y && v.y < v.spots[i].y + v.spots[i].h { return .Some(i) }
     }
-    if ctrl && alt {
-        let mode = match key {
-            'b' => "basic"
-            'a' => "advanced"
-            'f' => "financial"
-            'p' => "programming"
-            'k' | 't' => "keyboard"
-            _ => ""
-        }
-        if mode != "" { v.act("mode", mode) }
-        return
-    }
-    if ctrl {
-        match key {
-            'z' => return v.act("undo", "")
-            'Z' => return v.act("redo", "")
-            'w' | 'q' => return v.act("window-close", "")
-            'e' => return v.pad.exponent("×10")
-            'f' => return v.act("factorize", "")
-            'a' => {
-                v.pad.anchor = 0
-                v.pad.cursor = v.pad.text.len()
-                return
-            }
-            _ => {}
-        }
-        let s = match key {
-            '[' => "⌈"
-            ']' => "⌉"
-            'i' => "⁻¹"
-            'p' => "π"
-            't' => "τ"
-            'r' => "√"
-            'u' => "µ"
-            '-' => "⁻"
-            '\'' => "°"
-            _ => ""
-        }
-        if s != "" { return v.pad.insert(s) }
-    }
-    let d = digit_of(if scalar != 0 { scalar } else { pad })
-    if d >= 0 && d < 10 {
-        if ctrl || v.pad.mode == Script.Super {
-            if !v.pad.has_selection() { v.pad.trim_before() }
-            return v.pad.insert(superscript(d))
-        }
-        if alt || v.pad.mode == Script.Sub {
-            if !v.pad.has_selection() { v.pad.trim_before() }
-            return v.pad.insert(std.text.from_scalar(0x2080 + d.to_u32()))
-        }
-        return v.pad.digit(d.to_u64())
-    }
-    if scalar == 0 || ctrl || alt { return }
-    if v.pad.f.base == 16 && d >= 10 && d < 16 { return v.pad.digit(d.to_u64()) }
-    match scalar {
-        '-' => v.pad.minus()
-        '*' => v.pad.insert("×")
-        '/' => v.pad.insert("÷")
-        '\'' => v.pad.insert("′")
-        '"' => v.pad.insert("″")
-        _ => v.pad.insert(std.text.from_scalar(scalar))
-    }
+    .None
 }

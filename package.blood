@@ -9,7 +9,8 @@ Package {
             "g_*", "cairo_*", "FT_*", "hb_*", "xkb_*",
             "nl_langinfo", "setlocale", "bindtextdomain", "bind_textdomain_codeset", 
             "socket", "connect", "sendmsg", "recvmsg", "poll", "close", "memfd_create", "ftruncate",
-            "mmap", "munmap", "memcpy", "calloc", "free", "clock_gettime",
+            "mmap", "munmap", "memcpy", "calloc", "free", "malloc_trim", "clock_gettime",
+            "pipe2", "read", "write", "signal", "getuid", "strftime",
         ]
         linux: Link {
             libs: ["glib-2.0", "cairo", "freetype", "harfbuzz", "xkbcommon", "mpc", "mpfr"]

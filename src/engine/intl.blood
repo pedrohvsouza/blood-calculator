@@ -15,6 +15,17 @@ pub fn intl(id: str) -> str needs { Intl } {
     }
 }
 
+/// A text of libadwaita's or GTK's own, from their catalogues.
+pub fn intl_adw(id: str) -> str needs { Intl } { intl_from(c"libadwaita", id) }
+pub fn intl_gtk(id: str) -> str needs { Intl } { intl_from(c"gtk40", id) }
+
+priv fn intl_from(domain: std.ffi.CStr, id: str) -> str needs { Intl } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(id) catch { _ => return id.clone() }
+        Intl.dgettext(domain, c).to_str() ?? id.clone()
+    }
+}
+
 /// `intl` for a word whose meaning needs a context.
 pub fn intl_in(context: str, id: str) -> str needs { Intl } {
     provide { std.mem.Arena } {

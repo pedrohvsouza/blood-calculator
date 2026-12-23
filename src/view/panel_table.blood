@@ -184,3 +184,78 @@ pub const CELLS: [Cell; 161] = [
     Cell { grid: .Dec, x: 1, y: 2, w: 1, h: 1, text: "2", tip: "", act: "insert-digit", arg: "2", look: 1, side: 0 },
     Cell { grid: .Dec, x: 2, y: 2, w: 1, h: 1, text: "3", tip: "", act: "insert-digit", arg: "3", look: 1, side: 0 },
 ]
+
+/// A financial function's dialog: `fields` are the titles of its entries, one a line.
+pub struct Finance {
+    pub name: str
+    pub title: str
+    pub about: str
+    pub fields: str
+}
+
+pub const FINANCE: [Finance; 10] = [
+    Finance { name: "ctrm_dialog", title: "Compounding Term", about: "Calculates the number of compounding periods necessary to increase an investment of present value to a future value, at a fixed interest rate per compounding period.", fields: "Periodic Interest Rate|Future Value|Present Value" },
+    Finance { name: "ddb_dialog", title: "Double-Declining Depreciation", about: "Calculates the depreciation allowance on an asset for a specified period of time, using the double-declining balance method.", fields: "Cost|Life|Period" },
+    Finance { name: "fv_dialog", title: "Future Value", about: "Calculates the future value of an investment based on a series of equal payments at a periodic interest rate over the number of payment periods in the term.", fields: "Periodic Payment|Periodic Interest Rate|Number of Periods" },
+    Finance { name: "gpm_dialog", title: "Gross Profit Margin", about: "Calculates the resale price of a product, based on the product cost and the wanted gross profit margin.", fields: "Cost|Margin" },
+    Finance { name: "pmt_dialog", title: "Periodic Payment", about: "Calculates the amount of the periodic payment of a loan, where payments are made at the end of each payment period.", fields: "Principal|Periodic Interest Rate|Term" },
+    Finance { name: "pv_dialog", title: "Present Value", about: "Calculates the present value of an investment based on a series of equal payments discounted at a periodic interest rate over the number of payment periods in the term.", fields: "Periodic Payment|Periodic Interest Rate|Number of Periods" },
+    Finance { name: "rate_dialog", title: "Periodic Interest Rate", about: "Calculates the periodic interest necessary to increase an investment to a future value, over the number of compounding periods.", fields: "Future Value|Present Value|Term" },
+    Finance { name: "sln_dialog", title: "Straight-Line Depreciation", about: "Calculates the straight-line depreciation of an asset for one period. The straight-line method of depreciation divides the depreciable cost evenly over the useful life of an asset. The useful life is the number of periods, typically years, over which an asset is depreciated.", fields: "Cost|Salvage|Life" },
+    Finance { name: "syd_dialog", title: "Sum-of-the-Years’-Digits Depreciation", about: "Calculates the depreciation allowance on an asset for a specified period of time, using the Sum-of-the-Years’-Digits method. This method of depreciation accelerates the rate of depreciation, so that more depreciation expense occurs in earlier periods than in later ones. The useful life is the number of periods, typically years, over which an asset is depreciated.", fields: "Cost|Salvage|Life|Period" },
+    Finance { name: "term_dialog", title: "Payment Period", about: "Calculates the number of payment periods that are necessary during the term of an ordinary annuity, to accumulate a future value, at a periodic interest rate.", fields: "Periodic Payment|Future Value|Periodic Interest Rate" },
+]
+/// A row of the shortcuts dialog; one without `keys` opens a section.
+pub struct Shortcut {
+    pub keys: str
+    pub title: str
+}
+
+pub const SHORTCUTS: [Shortcut; 46] = [
+    Shortcut { keys: "", title: "General" },
+    Shortcut { keys: "Ctrl+N", title: "Open a New Window" },
+    Shortcut { keys: "Ctrl+W", title: "Close Current Window" },
+    Shortcut { keys: "Ctrl+Q", title: "Quit the Application" },
+    Shortcut { keys: "F1", title: "Show Help" },
+    Shortcut { keys: "F10", title: "Open Menu" },
+    Shortcut { keys: "Ctrl+comma", title: "Show Preferences" },
+    Shortcut { keys: "Ctrl+question", title: "Keyboard Shortcuts" },
+    Shortcut { keys: "Ctrl+Escape", title: "Clear History" },
+    Shortcut { keys: "", title: "Switching Modes" },
+    Shortcut { keys: "Ctrl+Alt+B", title: "Switch to Basic Mode" },
+    Shortcut { keys: "Ctrl+Alt+A", title: "Switch to Advanced Mode" },
+    Shortcut { keys: "Ctrl+Alt+F", title: "Switch to Financial Mode" },
+    Shortcut { keys: "Ctrl+Alt+P", title: "Switch to Programming Mode" },
+    Shortcut { keys: "Ctrl+Alt+k", title: "Switch to Keyboard Mode" },
+    Shortcut { keys: "Ctrl+Alt+t", title: "Switch to Keyboard Mode (alt.)" },
+    Shortcut { keys: "Ctrl+Alt+C", title: "Switch to Conversion Mode" },
+    Shortcut { keys: "", title: "Programming Mode" },
+    Shortcut { keys: "Ctrl+B", title: "Switch to Binary" },
+    Shortcut { keys: "Ctrl+O", title: "Switch to Octal" },
+    Shortcut { keys: "Ctrl+D", title: "Switch to Decimal" },
+    Shortcut { keys: "Ctrl+H", title: "Switch to Hexadecimal" },
+    Shortcut { keys: "", title: "Keyboard Entry" },
+    Shortcut { keys: "asterisk", title: "Multiply (×)" },
+    Shortcut { keys: "slash", title: "Divide (÷)" },
+    Shortcut { keys: "Ctrl+2", title: "Square (²)" },
+    Shortcut { keys: "Ctrl+R", title: "Square Root (√)" },
+    Shortcut { keys: "Ctrl+I", title: "Inverse (⁻¹)" },
+    Shortcut { keys: "Ctrl+P", title: "Pi (π)" },
+    Shortcut { keys: "Ctrl+T", title: "Tau (τ)" },
+    Shortcut { keys: "Ctrl+apostrophe", title: "Degree (°)" },
+    Shortcut { keys: "Alt+bracketleft+bracketright", title: "Floor (⌊⌋)" },
+    Shortcut { keys: "Ctrl+bracketleft+bracketright", title: "Ceiling (⌈⌉)" },
+    Shortcut { keys: "Ctrl+E", title: "Enter Numbers in Scientific Format" },
+    Shortcut { keys: "Alt+0...9", title: "Enter Subscript Numbers" },
+    Shortcut { keys: "Ctrl+0...9", title: "Enter Superscript Numbers" },
+    Shortcut { keys: "Ctrl+minus", title: "Enter Superscript Minus Sign" },
+    Shortcut { keys: "", title: "Equation" },
+    Shortcut { keys: "Ctrl+C", title: "Copy" },
+    Shortcut { keys: "Ctrl+V", title: "Paste" },
+    Shortcut { keys: "Ctrl+Z", title: "Undo" },
+    Shortcut { keys: "Shift+Ctrl+Z", title: "Redo" },
+    Shortcut { keys: "Alt+Left", title: "Previous Equation" },
+    Shortcut { keys: "Alt+Right", title: "Next Equation" },
+    Shortcut { keys: "Escape", title: "Clear Display" },
+    Shortcut { keys: "Ctrl+F", title: "Factorize" },
+]

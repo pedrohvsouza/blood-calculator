@@ -20,6 +20,11 @@ pub extern service Glib {
     fn file_get(path: std.ffi.CStr, mut text: u64, len: u64, err: u64) -> i32 = "g_file_get_contents";
     fn file_set(path: std.ffi.CStr, text: std.ffi.CStr, len: i64, err: u64) -> i32 = "g_file_set_contents";
     fn run(command: std.ffi.CStr, mut out: u64, err: u64, status: u64, error: u64) -> i32 = "g_spawn_command_line_sync";
+    fn strsplit(text: std.ffi.CStr, mark: std.ffi.CStr, most: i32) -> u64 = "g_strsplit";
+    fn strfreev(v: u64) = "g_strfreev";
+    fn spawn(dir: u64, args: u64, env: u64, flags: i32, setup: u64, data: u64, pid: u64, input: u64, mut out: i32, err: u64, error: u64) -> i32 = "g_spawn_async_with_pipes";
+    fn spawn_mute(dir: u64, args: u64, env: u64, flags: i32, setup: u64, data: u64, pid: u64, error: u64) -> i32 = "g_spawn_async";
+    fn strftime(@ptr mut to: [u8], room: u64, how: std.ffi.CStr, @ptr when: [i32]) -> u64 = "strftime";
 }
 
 /// `s` for the length of the current scope.
@@ -42,6 +47,35 @@ pub fn output_of(command: str) -> str needs { Glib, std.mem.Arena } {
     take_text(p)
 }
 
+/// Start a program and go on. Returns its output to read from, -1 if it cannot run.
+pub fn start_program(args: Vec<str>) -> i32 needs { Glib, std.mem.Arena } {
+    let v = Glib.strsplit(cs(std.text.join(args, "\n")), c"\n", -1)
+    let out: i32 = -1
+    // G_SPAWN_SEARCH_PATH, G_SPAWN_STDERR_TO_DEV_NULL.
+    let ok = Glib.spawn(0, v, 0, 4 | 16, 0, 0, 0, 0, mut out, 0, 0)
+    Glib.strfreev(v)
+    if ok != 0 { out } else { -1 }
+}
+
+/// Start a program whose output nobody reads.
+pub fn run_program(args: Vec<str>) needs { Glib, std.mem.Arena } {
+    let v = Glib.strsplit(cs(std.text.join(args, "\n")), c"\n", -1)
+    let _ = Glib.spawn_mute(0, v, 0, 4 | 8 | 16, 0, 0, 0, 0)
+    Glib.strfreev(v)
+}
+
+/// A date as the locale writes it.
+pub fn date_text(year: i64, month: i64, day: i64) -> str needs { Glib } {
+    // `struct tm`: the day, the month from 0 and the year from 1900 are the fields 3 to 5.
+    let when: [i32; 16] = [0; 16]
+    when[3] = day.to_i32()
+    when[4] = (month - 1).to_i32()
+    when[5] = (year - 1900).to_i32()
+    let room: [u8; 64] = [0; 64]
+    let n = Glib.strftime(mut room, 64, c"%x", when)
+    std.text.from_utf8_lossy(room[0..n])
+}
+
 priv fn read_file(path: str) -> str needs { Glib, std.mem.Arena } {
     let p: u64 = 0
     if Glib.file_get(cs(path), mut p, 0, 0) == 0 { return "" }
@@ -56,6 +90,7 @@ priv fn write_file(dir: str, name: str, text: str) needs { Glib, std.mem.Arena }
 
 priv fn folder(base: std.ffi.CStr) -> str { "${base.to_str() ?? "."}/blood-calculator" }
 
+pub fn cache_folder() -> str needs { Glib } { folder(Glib.cache_dir()) }
 pub fn read_data(name: str) -> str needs { Glib, std.mem.Arena } { read_file("${folder(Glib.data_dir())}/$name") }
 pub fn write_data(name: str, text: str) needs { Glib, std.mem.Arena } { write_file(folder(Glib.data_dir()), name, text) }
 pub fn read_cache(name: str) -> str needs { Glib, std.mem.Arena } { read_file("${folder(Glib.cache_dir())}/$name") }

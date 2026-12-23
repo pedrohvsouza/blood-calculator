@@ -1,0 +1,403 @@
+namespace calc
+
+// Conversion mode: two amounts, each with its unit, that follow one another.
+
+pub struct Conv {
+    /// A row of `CATEGORIES`, and the rows of `UNITS` in it, in the order listed.
+    pub kind: u64 = 0
+    pub rows: Vec<u64> = []
+    pub titles: Vec<str> = []
+    pub unit: [u64; 2] = [0, 0]
+    pub field: [Field; 2] = [Field {}, Field {}]
+    /// The side being typed in.
+    pub side: u64 = 0
+    values: [Kept; 2] = [Kept {}, Kept {}]
+}
+
+/// Which side of the conversion: 0 is what is converted from, 1 what it becomes.
+priv const FROM: u64 = 0
+priv const TO: u64 = 1
+
+pub fn Conv.is(c: Conv, kind: str) -> bool { CATEGORIES[c.kind].name == kind }
+
+/// The base of the side being typed in.
+pub fn Conv.base(c: Conv) -> i64 { base_on(c, c.side) }
+
+priv fn base_on(c: Conv, side: u64) -> i64 {
+    if !c.is("numberbase") { return 10 }
+    (std.text.parse_u64(UNITS[c.unit[side]].name) ?? 10).to_i64()
+}
+
+// ---- categories and units ------------------------------------------------------------------
+
+/// Choose a category, with the units last used in it.
+pub fn Face.set_category(mut v: Face, kind: u64) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    v.conv.kind = kind
+    v.set.category = CATEGORIES[kind].name.clone()
+    if v.conv.is("currency") { v.asks.push(.Rates) }
+    v.list_units()
+    v.recompute(TO)
+    v.write_amount(FROM)
+    v.conv.side = FROM
+}
+
+/// List the units of the category, currencies as the preferences ask.
+pub fn Face.list_units(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    let titles: Vec<str> = []
+    let rows: Vec<u64> = []
+    let currency = v.conv.is("currency")
+    for i in 0..UNITS.len() {
+        if UNITS[i].category != v.conv.kind { continue }
+        let title = intl(UNITS[i].title)
+        let at = rows.len()
+        if currency {
+            title = match v.set.currency {
+                .Name => title
+                .Code => UNITS[i].name.clone()
+                .Both => "${UNITS[i].name} ($title)"
+            }
+            // Favorites first; by name when only names are shown, else by code.
+            let end = at
+            at = 0
+            while at < end {
+                let mid = (at + end) / 2
+                if comes_before(v.set, i, title, rows[mid], titles[mid]) { end = mid } else { at = mid + 1 }
+            }
+        }
+        titles.insert(at, title) ?? {}
+        rows.insert(at, i) ?? {}
+    }
+    for side in 0..2 {
+        v.conv.unit[side] = rows[0]
+        for name in (if side == FROM { v.set.sources } else { v.set.targets }) {
+            if unit_named(name) is .Some(row) && UNITS[row].category == v.conv.kind { v.conv.unit[side] = row }
+        }
+    }
+    v.conv.rows = rows
+    v.conv.titles = titles
+}
+
+priv fn comes_before(set: Settings, row: u64, title: str, other: u64, rival: str) -> bool needs { Glib, std.mem.Arena } {
+    let liked = among(set.favorites, UNITS[row].name)
+    if liked != among(set.favorites, UNITS[other].name) { return liked }
+    if set.currency == CurrencyStyle.Name { return Glib.collate(cs(title), cs(rival)) < 0 }
+    UNITS[row].name < UNITS[other].name
+}
+
+/// The categories by title, and their rows.
+pub fn kinds_by_title() -> (Vec<str>, Vec<u64>) needs { Intl, Glib, std.mem.Arena } {
+    let titles: Vec<str> = []
+    let order: Vec<u64> = []
+    for i in 0..CATEGORIES.len() {
+        let title = intl(CATEGORIES[i].title)
+        let at: u64 = 0
+        while at < titles.len() && Glib.collate(cs(titles[at]), cs(title)) <= 0 { at += 1 }
+        titles.insert(at, title) ?? {}
+        order.insert(at, i) ?? {}
+    }
+    (titles, order)
+}
+
+priv fn keep_unit(mut v: Face, side: u64) {
+    let names: Vec<str> = []
+    for n in (if side == FROM { v.set.sources } else { v.set.targets }) {
+        if unit_named(n) is .Some(r) && UNITS[r].category != v.conv.kind { names.push(n.clone()) }
+    }
+    names.push(UNITS[v.conv.unit[side]].name.clone())
+    if side == FROM { v.set.sources = names } else { v.set.targets = names }
+}
+
+/// Another unit on one side: the amount beside it adapts, and the other one stays.
+pub fn Face.set_unit(mut v: Face, side: u64, row: u64) needs { Mpc, Intl } {
+    v.conv.unit[side] = row
+    keep_unit(mut v, side)
+    v.recompute(side)
+}
+
+priv fn swap(mut v: Face) needs { Mpc, Intl } {
+    let from = v.conv.unit[0]
+    v.conv.unit[0] = v.conv.unit[1]
+    v.conv.unit[1] = from
+    keep_unit(mut v, FROM)
+    keep_unit(mut v, TO)
+    v.recompute(TO)
+    v.write_amount(FROM)
+}
+
+// ---- amounts -------------------------------------------------------------------------------
+
+/// Work out one side's amount from the other's, and show it.
+pub fn Face.recompute(mut v: Face, side: u64) needs { Mpc, Intl } {
+    let mark = v.pad.e.m.mark()
+    let k = v.conv.values[1 - side].clone()
+    let x = v.pad.e.m.load(k)
+    let done = v.pad.e.convert(x, v.conv.unit[1 - side], v.conv.unit[side])
+    v.conv.values[side] = if done is .Done(z) { z.keep() } else { Kept {} }
+    v.pad.e.m.release(mark)
+    v.write_amount(side)
+}
+
+/// Show one side's amount, plainly while it is being edited and in the display's format if not.
+pub fn Face.write_amount(mut v: Face, side: u64) needs { Mpc } {
+    let editing = v.conv.side == side
+    let mark = v.pad.e.m.mark()
+    let k = v.conv.values[side].clone()
+    let x = v.pad.e.m.load(k)
+    let f = v.pad.f.clone()
+    if editing {
+        f.style = .Fixed
+        f.grouped = false
+        f.zeroes = false
+    }
+    let s = if UNITS[v.conv.unit[side]].name == "dms" && !(editing && x.is_zero()) {
+        f.dms(mut v.pad.e.m, x)
+    } else {
+        f.base = base_on(v.conv, side)
+        f.show_base = f.base
+        f.text(mut v.pad.e.m, x)
+    }
+    v.pad.e.m.release(mark)
+    v.conv.field[side].set(s)
+}
+
+/// The amount written on one side, if it is one.
+priv fn read_amount(mut v: Face, side: u64) -> Option<Num> needs { Mpc } {
+    let s = v.conv.field[side].string().trim().replace(v.pad.f.radix, ".")
+    let base = base_on(v.conv, side)
+    if !s.ends_with("π") { return v.pad.e.m.parse(s, base) }
+    let head = s[0..s.len() - "π".len()].clone()
+    if head == "" { return .Some(v.pad.e.m.pi()) }
+    if head == "−" || head == "-" { head = "−1" }
+    let .Some(n) = v.pad.e.m.parse(head, base) else { return .None }
+    let pi = v.pad.e.m.pi()
+    .Some(v.pad.e.m.mul(pi, n))
+}
+
+/// The side being typed in was edited: bring the other along.
+pub fn Face.amount_typed(mut v: Face) needs { Mpc, Intl } {
+    let side = v.conv.side
+    let mark = v.pad.e.m.mark()
+    let x = read_amount(mut v, side)
+    let valid = x is .Some(_)
+    v.conv.values[side] = if x is .Some(n) { n.keep() } else { Kept {} }
+    v.pad.e.m.release(mark)
+    v.recompute(1 - side)
+    if !valid { v.conv.field[1 - side].set(intl("Error")) }
+}
+
+/// Go to the other amount.
+pub fn Face.take_side(mut v: Face, side: u64) needs { Mpc, Intl } {
+    let was = v.conv.side
+    if was == side { return }
+    // Leaving something unreadable behind turns both sides back into numbers.
+    let mark = v.pad.e.m.mark()
+    let bad = read_amount(mut v, was) is .None
+    v.pad.e.m.release(mark)
+    v.conv.side = side
+    if bad { v.recompute(side) }
+    v.write_amount(was)
+    v.write_amount(side)
+}
+
+/// Type `s`; with `replace`, over a lone zero.
+pub fn Face.convert_type(mut v: Face, s: str, replace: bool) needs { Mpc, Intl } {
+    if v.conv.is("currency") && v.pad.e.rates.is_empty() { return }
+    let side = v.conv.side
+    if replace && v.conv.field[side].string() == "0" && v.conv.field[side].cursor == 1 { v.conv.field[side].set("") }
+    v.conv.field[side].insert(s)
+    v.amount_typed()
+}
+
+priv fn clear_amount(mut v: Face) needs { Mpc, Intl } {
+    let side = v.conv.side
+    v.conv.values[side] = Kept {}
+    v.write_amount(side)
+    v.recompute(1 - side)
+}
+
+/// A button of the conversion panel. `false` for an action that is not about converting.
+pub fn Face.convert_act(mut v: Face, name: str, arg: str) -> bool needs { Mpc, Intl } {
+    let side = v.conv.side
+    match name {
+        "insert-general" => v.convert_type(arg, true)
+        "insert-digit" => v.convert_type(hex_digit((std.text.parse_u64(arg) ?? 0).to_i64()), true)
+        "insert-numeric-point" => {
+            let s = v.pad.f.radix.clone()
+            v.convert_type(s, false)
+        }
+        "insert-dms" => {
+            let text = v.conv.field[side].string()
+            for mark in ["°", "′", "″"] {
+                if !text.contains(mark) {
+                    v.convert_type(mark, false)
+                    break
+                }
+            }
+        }
+        "change-sign" => {
+            let s = v.conv.field[side].string()
+            v.conv.field[side].set(if s == "0" {
+                "−"
+            } else if s.starts_with("−") {
+                s["−".len()..].clone()
+            } else if s.starts_with("-") {
+                s[1..].clone()
+            } else {
+                "−$s"
+            })
+            v.amount_typed()
+        }
+        "clear" => clear_amount(mut v)
+        "swap-units" => swap(mut v)
+        "backspace" => {
+            v.conv.field[side].backspace()
+            v.amount_typed()
+        }
+        "rate-details" => if v.pad.e.rates.len() > 0 { v.layers.push(Layer { name: "rates" }) }
+        _ => return false
+    }
+    true
+}
+
+/// Follow a change of number format or of exchange rates.
+pub fn Face.refresh_converter(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    if v.mode != Mode.Conversion { return }
+    if v.conv.is("currency") {
+        v.list_units()
+        v.recompute(1 - v.conv.side)
+    }
+    v.write_amount(1 - v.conv.side)
+}
+
+/// A key while converting. `false` if it means nothing there.
+pub fn Face.convert_key(mut v: Face, pressed: u32, scalar: u32, held: u32) -> bool needs { Mpc, Intl } {
+    let side = v.conv.side
+    let mods = held & (HELD_CTRL | HELD_ALT)
+    if (pressed == 0xFF1B && mods == 0) || (pressed == 0xFFFF && mods & HELD_CTRL != 0) {
+        clear_amount(mut v)
+        return true
+    }
+    if pressed == 0xFF54 || pressed == 0xFF52 {
+        v.take_side(if pressed == 0xFF54 { TO } else { FROM })
+        return true
+    }
+    let pad = if scalar == 0 || held & HELD_SHIFT == 0 { keypad_digit(pressed) } else { 0 }
+    let key = if pad != 0 { pad } else { pressed }
+    if key == 0xFF0D || key == 0xFF8D { return true }
+    if is_point_key(key) {
+        let s = v.pad.f.radix.clone()
+        v.convert_type(s, false)
+        return true
+    }
+    let s = ""
+    if mods == 0 {
+        let c = if pad != 0 { pad } else { scalar }
+        let d = digit_of(c)
+        let most: i64 = if v.conv.is("numberbase") { 16 } else { 10 }
+        if d >= 0 && d < most && c < 128 {
+            s = hex_digit(d)
+        } else {
+            s = match c {
+                '-' => "−"
+                '\'' => "′"
+                '"' => "″"
+                _ => ""
+            }
+        }
+    } else if mods == HELD_CTRL {
+        if key == 'p' { s = "π" }
+        if key == 'o' || key == '\'' {
+            v.convert_type("°", false)
+            return true
+        }
+    }
+    if s != "" {
+        v.convert_type(s, true)
+        return true
+    }
+    let before = v.conv.field[side].string()
+    if !v.conv.field[side].key(pressed, scalar, held) { return false }
+    if v.conv.field[side].string() != before { v.amount_typed() }
+    true
+}
+
+// ---- drawing -------------------------------------------------------------------------------
+
+/// A button that shows what is chosen, and opens the choices.
+priv fn selector(mut v: Face, mut p: Painter, name: str, title: str, x: f64, y: f64, room: f64) needs { Draw, Sys, std.mem.Arena } {
+    let shown = fitted(mut p, title, room - 42.0, EM, BOLD)
+    let w = std.f64.ceil(p.text(shown, 0.0, 0.0, EM, BOLD, true)) + 42.0
+    let how = v.touch("choose", name, "", x, y, w, 34.0)
+    let open = v.layers.len() > 0 && v.layers[0].page == name
+    if how > 0 || open {
+        p.fg(if how == 2 { 0.16 } else if open { 0.1 } else { 0.07 })
+        p.round(x, y, w, 34.0, 9.0)
+    }
+    p.fg(1.0)
+    let _ = p.text(shown, x + 10.0, y + 7.0 + BASE, EM, BOLD, false)
+    p.icon("pan-down", x + w - 26.0, y + 9.0, 16.0, false)
+    v.ring(p, "choose", name, x, y, w, 34.0, 9.0)
+}
+
+pub fn Face.draw_converter(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, h: f64, card: bool, active: bool) needs { Draw, Sys, Mpc, Intl, Glib, std.mem.Arena } {
+    p.ink(p.look.amount, 1.0)
+    p.corners(x, y, w, h, if card { 12.0 } else { 0.0 }, if card { 12.0 } else { 0.0 })
+    selector(mut v, mut p, "kind", intl(CATEGORIES[v.conv.kind].title), x + 12.0, y + 12.0, w - 24.0)
+    // The amounts stand in the middle of what is left.
+    let top = y + 46.0 + std.f64.floor((h - 46.0 - 182.0) / 2.0)
+    if v.conv.is("currency") && v.pad.e.rates.is_empty() {
+        p.fg(1.0)
+        centred(mut p, if v.fetching { intl("Refreshing exchange rates…") } else { intl("Exchange Rates Not Loaded") }, x, top + 40.0, w, 34.0, EM * 1.36, BOLD)
+        if v.fetching { return }
+        let note = intl("<a href=\"r:///\">Refresh rates</a> or change refresh interval in preferences").replace("<a href=\"r:///\">", "").replace("</a>", "")
+        let lines = wrapped(mut p, note, w - 48.0, EM, REGULAR, true)
+        let how = v.touch("refresh-rates", "", "", x + 24.0, top + 80.0, w - 48.0, 20.0 * lines.len().to_f64())
+        p.ink(p.look.accent_text, if how > 0 { 0.8 } else { 1.0 })
+        for i in 0..lines.len() { centred(mut p, lines[i], x, top + 80.0 + 19.0 * i.to_f64(), w, 19.0, EM, REGULAR) }
+        return
+    }
+    let size = EM * 1.81
+    for side in 0..2 {
+        let at = top + 109.0 * side.to_f64()
+        let room = w - 44.0
+        let text = v.conv.field[side].text.clone()
+        let (cursor, anchor) = (v.conv.field[side].cursor, v.conv.field[side].anchor)
+        let here = v.conv.side == side
+        let caret = width_to(mut p, text, cursor, .None, size, BOLD)
+        let slide = v.conv.field[side].slide
+        if !here { slide = 0.0 }
+        if caret - slide > room { slide = caret - room }
+        if caret < slide { slide = caret }
+        if !here && width_to(mut p, text, text.len(), .None, size, BOLD) <= room { slide = 0.0 }
+        v.conv.field[side].slide = slide
+        Draw.save(p.c)
+        Draw.rect(p.c, x + 21.0, at, room + 2.0, 35.0)
+        Draw.clip(p.c)
+        edited(mut p, text, cursor, if here { anchor } else { cursor }, .None, x + 22.0 - slide, at + 27.8, size, BOLD, false, here && active && v.caret && v.busy && v.layers.is_empty())
+        Draw.restore(p.c)
+        v.spots.push(Spot { x: x + 12.0, y: at, w: w - 24.0, h: 35.0, act: "text", arg: if side == 0 { "from" } else { "to" }, tip: "", size, font: BOLD, left: x + 22.0 - slide })
+        let title = ""
+        for i in 0..v.conv.rows.len() { if v.conv.rows[i] == v.conv.unit[side] { title = v.conv.titles[i].clone() } }
+        selector(mut v, mut p, if side == 0 { "from" } else { "to" }, title, x + 12.0, at + 39.0, w - 24.0)
+    }
+}
+
+/// The button that suits the unit being typed in: ° ′ ″, π, a sign, or the rates' details.
+pub fn Face.unit_button(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, h: f64) needs { Draw, Sys, Intl, std.mem.Arena } {
+    let unit = UNITS[v.conv.unit[v.conv.side]].name.clone()
+    let angle = v.conv.is("angle")
+    let (text, tip, act, arg) = if angle && (unit == "degree" || unit == "dms") {
+        ("\u{200E}° ′ ″", "Degrees, Minutes, Seconds", "insert-dms", "")
+    } else if angle && unit == "radian" {
+        ("π", "Pi [Ctrl+P]", "insert-general", "π")
+    } else if v.conv.is("temperature") || v.conv.is("numberbase") {
+        ("\u{200E}+/−", "Change Sign", "change-sign", "")
+    } else if v.conv.is("currency") {
+        ("", "Exchange Rate Details", "rate-details", "")
+    } else {
+        ("", "", "nothing", "")
+    }
+    let c = Cell { grid: .Dec, x: 0, y: 0, w: 1, h: 1, text, tip, act, arg, look: 0, side: 0 }
+    button(mut v, mut p, c, x, y, w, h)
+    if v.conv.is("currency") { p.icon("help-about", x + 4.0 + std.f64.floor((w - 24.0) / 2.0), y + 14.0, 16.0, false) }
+}

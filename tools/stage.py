@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """A Wayland compositor of one window, for tests: it runs the calculator, acts on it and keeps pictures.
 stage.py PROGRAM[ ARGS] -- ACTION...
-  type TEXT | key [ctrl+][alt+][shift+]NAME | click X Y | move X Y | wheel X Y N | size W H | shot FILE.png | mem"""
+  type TEXT | text (of the clipboard) | key [ctrl+][alt+][shift+]NAME | click X Y | move X Y | wheel X Y N | size W H | shot FILE.png | mem"""
 import sys, os, socket, struct, mmap, tempfile, subprocess, time, array, select, ctypes
 from ctypes import c_void_p as P, c_char_p as S, c_uint32 as U
 from PIL import Image
@@ -22,8 +22,8 @@ d = tempfile.mkdtemp(prefix='stage'); path = d + '/w'
 srv = socket.socket(socket.AF_UNIX); srv.bind(path); srv.listen(1)
 app = subprocess.Popen(cmd, env={**os.environ, 'WAYLAND_DISPLAY': path})
 srv.settimeout(5); con, _ = srv.accept(); con.setblocking(False)
-GLOBALS = [('wl_compositor', 4), ('wl_shm', 1), ('xdg_wm_base', 2), ('wl_seat', 5), ('wp_cursor_shape_manager_v1', 1), ('wl_data_device_manager', 3)]
-kind = {1: 'wl_display'}; pools = {}; bufs = {}; role = {}; inp = b''; fds = []; attached = {}; shown = {}; frames = []; serial = 1; size = [0, 0]; count = 0; dead = False; copied = ''
+GLOBALS = [('wl_compositor', 4), ('wl_shm', 1), ('xdg_wm_base', 2), ('wl_seat', 5), ('wp_cursor_shape_manager_v1', 1), ('wl_data_device_manager', 3), ('wp_viewporter', 1), ('wp_fractional_scale_manager_v1', 1)]
+kind = {1: 'wl_display'}; pools = {}; bufs = {}; role = {}; inp = b''; fds = []; attached = {}; shown = {}; frames = []; serial = 1; size = [0, 0]; count = 0; dead = False; copied = ''; box = [0, 0, 0, 0]; scale = float(os.environ.get('STAGE_SCALE', 1)); buffers = 0
 s4 = lambda s: struct.pack('<I', len(s.encode()) + 1) + s.encode() + b'\0' * (4 - len(s.encode()) % 4)
 def ev(o, code, body=b'', fd=None):
     m = struct.pack('<II', o, (len(body) + 8) << 16 | code) + body
@@ -48,6 +48,10 @@ def handle(o, code, b):
     elif k == 'wl_shm_pool' and code == 0: new(0, 'wl_buffer'); bufs[u(0)] = (pools[o],) + struct.unpack_from('<iiii', b, 4)
     elif k == 'xdg_wm_base' and code == 2: new(0, 'xdg_surface')
     elif k == 'xdg_surface' and code == 1: new(0, 'xdg_toplevel')
+    elif k == 'xdg_surface' and code == 3: box[:] = struct.unpack('<iiii', b)
+    elif k == 'wp_fractional_scale_manager_v1': new(0, 'scale'); ev(u(0), 0, struct.pack('<I', round(scale * 120)))
+    elif k == 'wl_data_device_manager': new(0, 'wl_data_source' if code == 0 else 'wl_data_device')
+    elif k == 'wl_data_device' and code == 1: copied = u(0)
     elif k == 'wl_seat': new(0, 'wl_pointer' if code == 0 else 'wl_keyboard'); code == 1 and keyboard(u(0))
     elif k == 'wl_surface':
         if code == 1: attached[o] = u(0)
@@ -82,9 +86,13 @@ def key(name):
     ev(kb, 4, struct.pack('<5I', 1, mods, 0, 0, 0)); ev(kb, 3, struct.pack('<4I', 1, 0, code, 1)); ev(kb, 3, struct.pack('<4I', 1, 0, code, 0)); ev(kb, 4, struct.pack('<5I', 1, 0, 0, 0, 0)); pump(.02)
 inside = False
 def move(x, y):
-    global inside; pt = one('wl_pointer')
+    global inside; pt = one('wl_pointer'); x += box[0]; y += box[1]
     if not inside: ev(pt, 0, struct.pack('<IIii', 1, one('wl_surface'), x * 256, y * 256)); inside = True
     else: ev(pt, 2, struct.pack('<Iii', 0, x * 256, y * 256))
+def keep(im, name):
+    x, y, w, h = [round(v * scale) for v in box]
+    if name.endswith('.full.png'): Image.alpha_composite(Image.new('RGBA', im.size, (120, 140, 160, 255)), im).convert('RGB').save(name)
+    else: im.crop((x, y, x + w, y + h)).convert('RGB').save(name)
 pump(.3); it = iter(acts)
 for a in it:
     if dead: break
@@ -96,12 +104,16 @@ for a in it:
         if a == 'click': pump(.02); [ev(one('wl_pointer'), 3, struct.pack('<4I', 7, 0, 0x110, s)) for s in (1, 0)]
         if a == 'wheel': ev(one('wl_pointer'), 4, struct.pack('<IIi', 0, 0, int(next(it)) * 256))
     elif a == 'size': size[:] = int(next(it)), int(next(it)); configure()
+    elif a == 'rclick': move(int(next(it)), int(next(it))); pump(.02); [ev(one('wl_pointer'), 3, struct.pack('<4I', 7, 0, 0x111, s)) for s in (1, 0)]
+    elif a == 'wait': time.sleep(float(next(it))); pump()
+    elif a == 'text':
+        r, w = os.pipe(); m = 'text/plain'; ev(copied, 1, s4(m), w); os.close(w); pump(); print('clipboard:', os.read(r, 9999).decode())
     elif a == 'mem':
         pump(); r = dict(l.split()[:2] for l in open(f'/proc/{app.pid}/smaps_rollup') if ':' in l and 'kB' in l); st = open(f'/proc/{app.pid}/stat').read().split()
         print({k: int(r[k + ':']) for k in ('Pss', 'Private_Dirty', 'Shared_Dirty')}, 'cpu_ms', 10 * (int(st[13]) + int(st[14])), 'pictures', count)
     elif a == 'shot':
         pump(); m, off, w, h, st = bufs[shown[one('wl_surface')]]
-        Image.frombuffer('RGBA', (w, h), m[off:off + st * h], 'raw', 'BGRA', st, 1).convert('RGB').save(next(it))
+        keep(Image.frombuffer('RGBA', (w, h), m[off:off + st * h], 'raw', 'BGRA', st, 1), next(it))
     pump(.03)
 if app.poll() is None and not dead: app.kill()
 print('ended by itself' if dead else 'stopped', app.wait())

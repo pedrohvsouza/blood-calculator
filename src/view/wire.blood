@@ -10,6 +10,13 @@ pub extern service Sys {
     fn recvmsg(fd: i32, message: u64, flags: i32) -> i64 = "recvmsg";
     fn poll(fds: u64, n: u64, ms: i32) -> i32 = "poll";
     fn close(fd: i32) -> i32 = "close";
+    fn pipe(@ptr mut ends: [i32], flags: i32) -> i32 = "pipe2";
+    fn read(fd: i32, @ptr mut to: [u8], n: u64) -> i64 = "read";
+    fn write(fd: i32, bytes: [u8]) -> i64 = "write";
+    fn signal(which: i32, how: u64) -> u64 = "signal";
+    fn uid() -> u32 = "getuid";
+    /// Give unused memory back to the system.
+    fn trim(keep: u64) -> i32 = "malloc_trim";
     fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create";
     fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate";
     fn mmap(at: u64, size: u64, access: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
@@ -34,27 +41,39 @@ pub struct Wire {
     last: u32 = 1
     spare: Vec<u32> = []
     /// Zeroed memory for `msghdr` (at 0), `iovec` (64), `pollfd` (96), control (128) and data (512).
-    mem: u64
+    pub mem: u64
 }
 
 /// An event: who it comes from, which it is, and its arguments, read in order.
 pub struct Event {
     pub from: u32
     pub code: u32
-    args: Vec<u8>
+    pub args: Vec<u8>
     at: u64 = 0
 }
 
 priv const ROOM: u64 = 16384
 
-/// Connect to the compositor at a socket's path; `.None` when nothing answers there.
-pub fn Wire.open(path: str) -> Option<Wire> needs { Sys } {
+/// Connect to a socket by its path, or by its abstract name. -1 when nothing answers there.
+pub fn join_socket(path: str, hidden: bool) -> i32 needs { Sys } {
     // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC.
     let fd = Sys.socket(1, 0o2000001, 0)
     let address: Vec<u8> = [1, 0]
+    if hidden { address.push(0) }
     for i in 0..path.len() { address.push(path.byte(i)) }
-    address.push(0)
-    if fd < 0 || address.len() > 110 || Sys.connect(fd, address) != 0 { return .None }
+    if !hidden { address.push(0) }
+    if fd < 0 { return -1 }
+    if address.len() > 110 || Sys.connect(fd, address) != 0 {
+        let _ = Sys.close(fd)
+        return -1
+    }
+    fd
+}
+
+/// Connect to the compositor at a socket's path; `.None` when nothing answers there.
+pub fn Wire.open(path: str) -> Option<Wire> needs { Sys } {
+    let fd = join_socket(path, false)
+    if fd < 0 { return .None }
     .Some(Wire { fd, mem: Sys.calloc(1, 512 + ROOM) })
 }
 
@@ -137,19 +156,25 @@ pub fn Wire.flush(mut w: Wire) -> bool needs { Sys } {
     true
 }
 
-/// Wait until the compositor, or another descriptor, has something to say: bit 0 for the
-/// compositor, bit 1 for `other` (-1 for none). `ms` < 0 waits for ever.
-pub fn Wire.wait(w: Wire, other: i32, ms: i32) -> u64 needs { Sys } {
+/// Wait until one of some descriptors has something to say, at most `ms` (< 0 for ever). Returns
+/// for each whether it has.
+pub fn wait_for(fds: [i32], ms: i32) -> Vec<bool> needs { Sys } {
     let p: Vec<u8> = []
-    p.push_u32_le(w.fd.to_u32())
-    p.push_u32_le(1)
-    p.push_u32_le(other.to_u32())
-    p.push_u32_le(1)
-    let _ = Sys.poke(w.mem + 96, p)
-    if Sys.poll(w.mem + 96, 2, ms) <= 0 { return 0 }
-    let r: [u8; 16] = [0; 16]
-    let _ = Sys.peek(mut r, w.mem + 96, 16)
-    (if r[6] != 0 { 1u64 } else { 0 }) | (if r[14] != 0 { 2u64 } else { 0 })
+    for fd in fds {
+        p.push_u32_le(fd.to_u32())
+        p.push_u32_le(1)
+    }
+    let at = Sys.calloc(fds.len(), 8)
+    let _ = Sys.poke(at, p)
+    let n = Sys.poll(at, fds.len(), ms)
+    let out: Vec<bool> = []
+    for i in 0..fds.len() {
+        let r: [u8; 8] = [0; 8]
+        let _ = Sys.peek(mut r, at + 8 * i, 8)
+        out.push(n > 0 && r[6] != 0)
+    }
+    Sys.free(at)
+    out
 }
 
 /// Take in what has arrived. `false` when the connection is gone.

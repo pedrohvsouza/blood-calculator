@@ -1,0 +1,262 @@
+namespace calc
+
+// The desktop's preferences: light or dark, high contrast, and the accent colour. They come from
+// its settings portal over D-Bus, spoken here directly: one question, and then its signals.
+
+pub struct Look {
+    /// The connection, -1 without one.
+    pub fd: i32 = -1
+    pub dark: bool = false
+    pub contrast: bool = false
+    pub accent: u32 = 0x3584e4
+    input: Vec<u8> = []
+    /// Past the authentication.
+    open: bool = false
+}
+
+priv const ACCENTS: [(str, u32); 9] = [
+    ("blue", 0x3584e4), ("teal", 0x2190a4), ("green", 0x3a944a), ("yellow", 0xc88800), ("orange", 0xed5b00),
+    ("red", 0xe62d42), ("pink", 0xd56199), ("purple", 0x9141ac), ("slate", 0x6f8396),
+]
+
+pub fn Look.theme(l: Look) -> Theme { Theme.new(l.dark, l.contrast, l.accent) }
+
+/// As text, to start with the next time.
+pub fn Look.text(l: Look) -> str { "${l.dark} ${l.contrast} ${l.accent}" }
+
+/// Start with what was known last, and ask how it is now. libadwaita's variables for testing
+/// settle it instead when they are set.
+pub fn Look.new(notes: str) -> Look needs { Sys, std.sys.Env } {
+    let l = Look {}
+    let part = notes.split(" ")
+    if part.len() == 3 {
+        l.dark = part[0] == "true"
+        l.contrast = part[1] == "true"
+        l.accent = (std.text.parse_u64(part[2]) ?? 0x3584e4).to_u32()
+    }
+    let scheme = std.os.env("ADW_DEBUG_COLOR_SCHEME") ?? ""
+    if scheme != "" {
+        l.dark = scheme.contains("dark")
+        l.contrast = (std.os.env("ADW_DEBUG_HIGH_CONTRAST") ?? "") == "1"
+        l.accent = 0x3584e4
+        let name = std.os.env("ADW_DEBUG_ACCENT_COLOR") ?? ""
+        for a in ACCENTS { if a.0 == name { l.accent = a.1 } }
+        return l
+    }
+    let address = std.os.env("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    for one in address.split(";") {
+        if l.fd >= 0 || !one.starts_with("unix:") { continue }
+        let where = one[5..].clone()
+        for pair in where.split(",") {
+            if pair.starts_with("path=") { l.fd = join_socket(pair[5..], false) }
+            if pair.starts_with("abstract=") { l.fd = join_socket(pair[9..], true) }
+        }
+    }
+    if l.fd >= 0 { ask(l) }
+    l
+}
+
+priv fn put(mut b: Vec<u8>, s: str) { for i in 0..s.len() { b.push(s.byte(i)) } }
+
+priv fn pad_to(mut b: Vec<u8>, n: u64) { while b.len() % n != 0 { b.push(0) } }
+
+priv fn put_string(mut b: Vec<u8>, s: str) {
+    pad_to(mut b, 4)
+    b.push_u32_le(s.len().to_u32())
+    put(mut b, s)
+    b.push(0)
+}
+
+/// A call of a method with one argument, already written: `kind` is its type, "" for none.
+priv fn say(mut to: Vec<u8>, serial: u32, flags: u8, where: str, path: str, face: str, method: str, kind: str, body: Vec<u8>) {
+    let m: Vec<u8> = ['l', 1, flags, 1]
+    m.push_u32_le(body.len().to_u32())
+    m.push_u32_le(serial)
+    let f: Vec<u8> = []
+    // Its fields: path, interface, member, destination and the argument's type.
+    for (code, sort, value) in [(1u8, "o", path.clone()), (2, "s", face.clone()), (3, "s", method.clone()), (6, "s", where.clone()), (8, "g", kind.clone())] {
+        if value == "" { continue }
+        pad_to(mut f, 8)
+        f.push(code)
+        f.push(1)
+        put(mut f, sort)
+        f.push(0)
+        if sort == "g" {
+            f.push(value.len().to_u8())
+            put(mut f, value)
+            f.push(0)
+        } else {
+            put_string(mut f, value)
+        }
+    }
+    m.push_u32_le(f.len().to_u32())
+    for x in f { m.push(x) }
+    pad_to(mut m, 8)
+    for x in m { to.push(x) }
+    for x in body { to.push(x) }
+}
+
+/// Everything there is to say, in one go: who we are, what we want to hear, and the question.
+priv fn ask(l: Look) needs { Sys } {
+    let b: Vec<u8> = [0]
+    put(mut b, "AUTH EXTERNAL ")
+    let id = "${Sys.uid()}"
+    for i in 0..id.len() { put(mut b, "3${id[i..i + 1]}") }
+    put(mut b, "\r\nBEGIN\r\n")
+    let bus = "org.freedesktop.DBus"
+    say(mut b, 1, 0, bus, "/org/freedesktop/DBus", bus, "Hello", "", [])
+    let rule: Vec<u8> = []
+    put_string(mut rule, "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged',arg0='org.freedesktop.appearance'")
+    say(mut b, 2, 1, bus, "/org/freedesktop/DBus", bus, "AddMatch", "s", rule)
+    let names: Vec<u8> = []
+    let list: Vec<u8> = []
+    put_string(mut list, "org.freedesktop.appearance")
+    names.push_u32_le(list.len().to_u32())
+    for x in list { names.push(x) }
+    say(mut b, 3, 0, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadAll", "as", names)
+    let _ = Sys.write(l.fd, b)
+}
+
+/// Take in what the bus has to say. `true` if the look changed.
+pub fn Look.read(mut l: Look) -> bool needs { Sys } {
+    let room: [u8; 4096] = [0; 4096]
+    let n = Sys.read(l.fd, mut room, 4096)
+    if n <= 0 {
+        let _ = Sys.close(l.fd)
+        l.fd = -1
+        return false
+    }
+    for i in 0..n.to_u64() { l.input.push(room[i]) }
+    if !l.open {
+        // The answer to the authentication is one line of text.
+        let end: u64 = 0
+        while end < l.input.len() && l.input[end] != 10 { end += 1 }
+        if end == l.input.len() { return false }
+        l.input = after(l.input, end + 1)
+        l.open = true
+    }
+    let was = l.text()
+    while l.input.len() >= 16 {
+        let body = std.bytes.load_u32_le(l.input, 4).to_u64()
+        let start = (16 + std.bytes.load_u32_le(l.input, 12).to_u64() + 7) / 8 * 8
+        if start + body > 1_000_000 {
+            l.input = []
+            break
+        }
+        if l.input.len() < start + body { break }
+        let r = Reader { b: after(l.input[0..start + body], start) }
+        let kind = l.input[1]
+        l.input = after(l.input, start + body)
+        if kind == 4 {
+            if r.string() == "org.freedesktop.appearance" {
+                let key = r.string()
+                let _ = setting(mut l, key, mut r)
+            }
+        } else if kind == 2 && body > 24 {
+            // a{sa{sv}}; the greeting's answer is a shorter string.
+            let _ = r.word()
+            r.align(8)
+            if r.string() != "org.freedesktop.appearance" { continue }
+            let size = r.word().to_u64()
+            r.align(8)
+            let end = r.at + size
+            while r.at < end && r.at < r.b.len() {
+                r.align(8)
+                let key = r.string()
+                if !setting(mut l, key, mut r) { break }
+            }
+        }
+    }
+    l.text() != was
+}
+
+priv fn after(b: [u8], from: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..b.len() { out.push(b[i]) }
+    out
+}
+
+/// The arguments of a message, read in order; past its end everything is 0.
+priv struct Reader {
+    b: Vec<u8>
+    at: u64 = 0
+}
+
+priv fn Reader.align(mut r: Reader, n: u64) { r.at = (r.at + n - 1) / n * n }
+
+priv fn Reader.byte(mut r: Reader) -> u8 {
+    r.at += 1
+    if r.at <= r.b.len() { r.b[r.at - 1] } else { 0 }
+}
+
+priv fn Reader.word(mut r: Reader) -> u32 {
+    r.align(4)
+    let x: u32 = 0
+    for i in 0..4 { x |= r.byte().to_u32() << (8 * i).to_u32() }
+    x
+}
+
+priv fn Reader.chars(mut r: Reader, n: u64) -> str {
+    let v: Vec<u8> = []
+    for _ in 0..std.num.min(n, r.b.len()) { v.push(r.byte()) }
+    let _ = r.byte()
+    std.text.from_utf8_lossy(v)
+}
+
+priv fn Reader.string(mut r: Reader) -> str {
+    let n = r.word().to_u64()
+    r.chars(n)
+}
+
+priv fn Reader.double(mut r: Reader) -> f64 {
+    r.align(8)
+    let x: u64 = 0
+    for i in 0..8 { x |= r.byte().to_u64() << (8 * i) }
+    f64_of(x)
+}
+
+/// A number from its bits; the ones here are between 0 and 1.
+priv fn f64_of(x: u64) -> f64 {
+    if x << 1 == 0 { return 0.0 }
+    let part = 1.0 + (x & 0xF_FFFF_FFFF_FFFF).to_f64() / 4503599627370496.0
+    let size = part * std.f64.pow(2.0, (x >> 52 & 0x7FF).to_f64() - 1023.0)
+    if x >> 63 != 0 { -size } else { size }
+}
+
+/// One setting and its value. `false` when the value cannot be read past.
+priv fn setting(mut l: Look, key: str, mut r: Reader) -> bool {
+    let n = r.byte().to_u64()
+    let kind = r.chars(n)
+    if kind == "u" {
+        let x = r.word()
+        if key == "color-scheme" { l.dark = x == 1 }
+        if key == "contrast" { l.contrast = x == 1 }
+        return true
+    }
+    if kind != "(ddd)" { return false }
+    r.align(8)
+    let red = r.double()
+    let green = r.double()
+    let blue = r.double()
+    if key == "accent-color" { l.accent = nearest_accent(red, green, blue) }
+    true
+}
+
+/// The accent of libadwaita's that comes nearest, by hue.
+priv fn nearest_accent(r: f64, g: f64, b: f64) -> u32 {
+    // Out of range means that none is chosen.
+    if r < 0.0 || g < 0.0 || b < 0.0 || r > 1.0 || g > 1.0 || b > 1.0 { return 0x3584e4 }
+    let (_, x, y) = oklab(r, g, b)
+    if std.f64.sqrt(x * x + y * y) < 0.04 { return 0x6f8396 }
+    let hue = std.f64.atan2(y, x) * 57.29577951308232
+    if hue < 0.0 { hue += 360.0 }
+    if hue > 345.0 { return 0xd56199 }
+    if hue > 280.0 { return 0x9141ac }
+    if hue > 230.0 { return 0x3584e4 }
+    if hue > 175.0 { return 0x2190a4 }
+    if hue > 130.0 { return 0x3a944a }
+    if hue > 75.5 { return 0xc88800 }
+    if hue > 35.0 { return 0xed5b00 }
+    if hue > 10.0 { return 0xe62d42 }
+    0xd56199
+}

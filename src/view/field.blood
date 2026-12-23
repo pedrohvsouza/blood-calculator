@@ -1,0 +1,130 @@
+namespace calc
+
+/// A line of text being edited.
+pub struct Field {
+    pub text: Vec<u32> = []
+    pub cursor: u64 = 0
+    pub anchor: u64 = 0
+    pub slide: f64 = 0.0
+}
+
+pub fn Field.of(s: str) -> Field {
+    let text = chars_of(s)
+    let n = text.len()
+    Field { text, cursor: n, anchor: 0 }
+}
+
+pub fn Field.string(f: Field) -> str { str_of(f.text) }
+
+pub fn Field.set(mut f: Field, s: str) {
+    f.text = chars_of(s)
+    f.cursor = f.text.len()
+    f.anchor = f.cursor
+}
+
+pub fn Field.select_all(mut f: Field) {
+    f.anchor = 0
+    f.cursor = f.text.len()
+}
+
+pub fn Field.drop_selection(mut f: Field) -> bool {
+    let (a, b) = (std.num.min(f.cursor, f.anchor), std.num.max(f.cursor, f.anchor))
+    let v: Vec<u32> = []
+    for i in 0..f.text.len() { if i < a || i >= b { v.push(f.text[i]) } }
+    f.text = v
+    f.cursor = a
+    f.anchor = a
+    a != b
+}
+
+pub fn Field.insert(mut f: Field, s: str) {
+    let _ = f.drop_selection()
+    let v: Vec<u32> = []
+    for i in 0..f.cursor { v.push(f.text[i]) }
+    let more = chars_of(s)
+    for c in more { v.push(c) }
+    for i in f.cursor..f.text.len() { v.push(f.text[i]) }
+    f.text = v
+    f.cursor += more.len()
+    f.anchor = f.cursor
+}
+
+pub fn Field.backspace(mut f: Field) {
+    if f.cursor == f.anchor && f.cursor > 0 { f.anchor = f.cursor - 1 }
+    let _ = f.drop_selection()
+}
+
+pub fn Field.selected(f: Field) -> str {
+    str_of(f.text[std.num.min(f.cursor, f.anchor)..std.num.max(f.cursor, f.anchor)])
+}
+
+/// Where a key that moves the cursor takes it; `.None` for any other key. Control goes by words.
+pub fn caret_after(text: [u32], cursor: u64, anchor: u64, key: u32, held: u32) -> Option<u64> {
+    let n = text.len()
+    let words = held & HELD_CTRL != 0
+    // A selection is left at its end, without moving further.
+    let folds = cursor != anchor && held & HELD_SHIFT == 0 && !words
+    match key {
+        0xFF51 | 0xFF96 => {
+            if folds { return .Some(std.num.min(cursor, anchor)) }
+            let at = cursor
+            if words {
+                while at > 0 && !in_word(text[at - 1]) { at -= 1 }
+                while at > 0 && in_word(text[at - 1]) { at -= 1 }
+            } else if at > 0 {
+                at -= 1
+            }
+            .Some(at)
+        }
+        0xFF53 | 0xFF98 => {
+            if folds { return .Some(std.num.max(cursor, anchor)) }
+            let at = cursor
+            if words {
+                while at < n && !in_word(text[at]) { at += 1 }
+                while at < n && in_word(text[at]) { at += 1 }
+            } else if at < n {
+                at += 1
+            }
+            .Some(at)
+        }
+        0xFF50 | 0xFF95 => .Some(0)
+        0xFF57 | 0xFF9C => .Some(n)
+        _ => .None
+    }
+}
+
+priv fn in_word(c: u32) -> bool { is_word_char(c) || (c >= '0' && c <= '9') }
+
+/// The word around a place.
+pub fn word_at(text: [u32], at: u64) -> (u64, u64) {
+    let a = at
+    let b = at
+    while a > 0 && in_word(text[a - 1]) { a -= 1 }
+    while b < text.len() && in_word(text[b]) { b += 1 }
+    (a, b)
+}
+
+/// A key in a plain text field. `false` if it means nothing there.
+pub fn Field.key(mut f: Field, key: u32, scalar: u32, held: u32) -> bool {
+    if caret_after(f.text, f.cursor, f.anchor, key, held) is .Some(at) {
+        f.cursor = at
+        if held & HELD_SHIFT == 0 { f.anchor = at }
+        return true
+    }
+    if key == 0xFF08 {
+        f.backspace()
+        return true
+    }
+    if key == 0xFFFF || key == 0xFF9F {
+        if f.cursor == f.anchor && f.cursor < f.text.len() { f.anchor = f.cursor + 1 }
+        let _ = f.drop_selection()
+        return true
+    }
+    if held & HELD_CTRL != 0 && key == 'a' {
+        f.select_all()
+        return true
+    }
+    if scalar == 0 || held & (HELD_CTRL | HELD_ALT) != 0 { return false }
+    f.insert(std.text.from_scalar(scalar))
+    true
+}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build ./calc. GTK, libadwaita, MPFR and MPC are linked from the runtime libraries every GNOME
+# Build ./calc. cairo, FreeType, HarfBuzz, xkbcommon, GLib, MPFR and MPC are linked from the runtime libraries every
 # desktop already has: no -dev packages are needed. Their link names are made here, outside the
 # package, because the Blood loader only reads a package's own regular files.
 set -eu

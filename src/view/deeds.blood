@@ -1,0 +1,1025 @@
+namespace calc
+
+// What the buttons, the keys and the pointer do to a window.
+
+/// The width a mode opens with.
+pub fn mode_width(m: Mode) -> i32 { if m == Mode.Basic || m == Mode.Conversion { 360 } else { 700 } }
+
+pub fn Face.show_mode(mut v: Face, mode: Mode) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    v.mode = mode
+    v.page = 1
+    v.from_finance = false
+    let base: i64 = if mode == Mode.Programming { v.prog_base } else { 10 }
+    if v.pad.f.base != base {
+        v.pad.set_base(base)
+        v.redo_rows()
+    }
+    if mode == Mode.Conversion { v.set_category(category_named(v.set.category) ?? 0) }
+}
+
+priv fn set_base(mut v: Face, base: i64) needs { Mpc, Intl } {
+    v.prog_base = base
+    if v.mode == Mode.Programming {
+        v.pad.set_base(base)
+        v.redo_rows()
+    }
+}
+
+/// `=`, with the exchange rates brought in if the calculation turns out to need them.
+pub fn Face.calculate(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    v.pad.solve()
+    if v.pad.no_rate && v.pad.e.rates.is_empty() {
+        v.asks.push(.Rates)
+        v.waiting = true
+    }
+}
+
+/// Follow a change in the settings, whoever made it.
+pub fn Face.apply_settings(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    v.pad.adopt(v.set)
+    v.redo_rows()
+    v.refresh_converter()
+}
+
+priv fn settings_changed(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    v.apply_settings()
+    v.asks.push(.Settings)
+}
+
+// ---- history -------------------------------------------------------------------------------
+
+priv fn answer_text(mut v: Face, answer: Kept, base: i64) -> str needs { Mpc } {
+    let mark = v.pad.e.m.mark()
+    let x = v.pad.e.m.load(answer)
+    let f = v.pad.f.clone()
+    f.show_base = base
+    let s = f.text(mut v.pad.e.m, x)
+    v.pad.e.m.release(mark)
+    s
+}
+
+/// Write the answers again after a change of format.
+pub fn Face.redo_rows(mut v: Face) needs { Mpc } {
+    for i in 0..v.rows.len() {
+        let k = v.rows[i].entry.answer.clone()
+        let base = v.rows[i].entry.base
+        v.rows[i].answer = answer_text(mut v, k, base)
+    }
+}
+
+/// Take in what the last deed left: finished calculations, and names to be saved.
+pub fn Face.settle(mut v: Face) needs { Mpc } {
+    let done = v.pad.done
+    v.pad.done = []
+    for e in move done {
+        if e.equation == v.last { continue }
+        v.last = e.equation.clone()
+        let answer = answer_text(mut v, e.answer.clone(), e.base)
+        v.rows.push(Past { entry: move e, answer })
+        v.browse = v.rows.len().to_i64()
+        v.draft = .None
+        v.back = 0.0
+    }
+    if v.pad.e.vars_changed || v.pad.e.funcs_changed {
+        v.pad.e.vars_changed = false
+        v.pad.e.funcs_changed = false
+        v.asks.push(.Names)
+    }
+}
+
+/// Alt with the left or right arrow walks through past equations.
+priv fn walk_history(mut v: Face, by: i64) {
+    let to = v.browse + by
+    if to >= 0 && to < v.rows.len().to_i64() {
+        if v.draft is .None { v.draft = .Some(v.pad.display()) }
+        v.browse = to
+        let s = v.rows[to.to_u64()].entry.equation.clone()
+        v.pad.set_text(s)
+    } else if by > 0 && v.draft is .Some(s) {
+        v.pad.set_text(s)
+        v.draft = .None
+        v.browse = v.rows.len().to_i64()
+    }
+}
+
+// ---- actions -------------------------------------------------------------------------------
+
+/// Open a layer hanging from the button that does `act` to `arg`.
+priv fn hang(mut v: Face, act: str, arg: str, move l: Layer) {
+    for s in v.spots {
+        if s.act != act || s.arg != arg { continue }
+        l.at = s.x + s.w / 2.0
+        l.top = s.y
+        l.bottom = s.y + s.h
+    }
+    v.focus = ""
+    v.layers.push(move l)
+}
+
+priv fn open_menu(mut v: Face, name: str) {
+    if v.showing(name) {
+        v.layers = []
+        return
+    }
+    v.layers = []
+    let l = Layer { name: name.clone() }
+    if name == "memory" || name == "function" {
+        l.names = v.own_names(name == "function")
+        l.fields = [Field {}]
+        l.n = 1
+    }
+    hang(mut v, "menu", name, move l)
+}
+
+/// Offer the choices for a unit, a category or a preference.
+priv fn open_choices(mut v: Face, what: str) needs { Intl, Glib, std.mem.Arena } {
+    let l = Layer { name: "pick", page: what.clone() }
+    match what {
+        "kind" => {
+            let (titles, order) = kinds_by_title()
+            l.names = titles
+            for i in 0..order.len() { if order[i] == v.conv.kind { l.n = i } }
+        }
+        "from" | "to" => {
+            l.names = v.conv.titles.clone()
+            let unit = v.conv.unit[if what == "from" { 0 } else { 1 }]
+            for i in 0..v.conv.rows.len() { if v.conv.rows[i] == unit { l.n = i } }
+        }
+        _ => {
+            let (names, now) = v.options(what)
+            l.names = names
+            l.n = if what == "code" { v.layers[v.layers.len() - 1].n } else { now }
+        }
+    }
+    let side = what == "from" || what == "to"
+    if side && l.names.len() > 10 { l.fields = [Field {}] }
+    // Start with the chosen one in sight.
+    l.scroll = 37.0 * l.n.to_f64() - 148.0
+    hang(mut v, "choose", what, move l)
+    if !side && what != "kind" {
+        // Under the value, at the end of its row.
+        let i = v.layers.len() - 1
+        for s in v.spots { if s.act == "choose" && s.arg == what { v.layers[i].at = s.x + s.w - 60.0 } }
+    }
+}
+
+priv fn chose(mut v: Face, k: u64) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    let l = v.layers.pop() catch { _ => return }
+    v.focus = ""
+    match l.page {
+        "kind" => {
+            let (_, order) = kinds_by_title()
+            v.set_category(order[k])
+        }
+        "from" => v.set_unit(0, v.conv.rows[k])
+        "to" => v.set_unit(1, v.conv.rows[k])
+        "code" => if v.layers.len() > 0 {
+            let i = v.layers.len() - 1
+            v.layers[i].n = k
+        }
+        _ => {
+            match l.page {
+                "angle" => v.set.angle = angle_at(k)
+                "word" => v.set.word = WORDS[k % 4]
+                "refresh" => v.set.refresh = REFRESH[k % 3]
+                _ => v.set.currency = if k == 0 { .Code } else if k == 1 { .Name } else { .Both }
+            }
+            settings_changed(mut v)
+        }
+    }
+}
+
+/// What a dialog or a popover does. `false` for what is not theirs.
+priv fn layer_act(mut v: Face, name: str, arg: str) -> bool needs { Mpc, Intl, Glib, std.mem.Arena } {
+    if v.layers.is_empty() { return false }
+    let i = v.layers.len() - 1
+    let functions = v.layers[i].name == "function"
+    match name {
+        "dismiss" => {
+            v.layers.truncate(v.layers.len() - 1)
+            v.focus = ""
+        }
+        "dismiss-all" => {
+            v.layers = []
+            v.focus = ""
+        }
+        "pick" => chose(mut v, std.text.parse_u64(arg) ?? 0)
+        "category" => {
+            v.layers[i].page = arg.clone()
+            v.layers[i].scroll = 0.0
+            v.layers[i].fields[0].set("")
+            v.layers[i].error = ""
+        }
+        "named" => {
+            v.layers = []
+            if functions { v.pad.function(arg, true) } else { v.pad.name(arg) }
+        }
+        "edit" => {
+            let line = ""
+            for f in v.pad.e.funcs { if f.name == arg && f.custom { line = f.line() } }
+            v.layers = []
+            v.pad.clear()
+            v.pad.insert(line)
+        }
+        "delete" => {
+            if functions { v.pad.e.delete_function(arg) } else { v.pad.e.delete_variable(arg) }
+            v.layers[i].names = v.own_names(functions)
+        }
+        "fewer" => v.layers[i].n = std.num.max(v.layers[i].n, 2) - 1
+        "more" => v.layers[i].n = std.num.min(v.layers[i].n + 1, 10)
+        "name-done" => name_done(mut v, i, functions)
+        "form-done" => form_done(mut v, i)
+        "section" => {
+            let k = std.text.parse_u64(arg) ?? 0
+            if k < v.layers[i].names.len() { v.layers[i].scroll = std.num.parse_f64(v.layers[i].names[k]) ?? 0.0 }
+        }
+        "places-less" | "places-more" => {
+            v.set.places = if name == "places-more" { std.num.min(v.set.places + 1, 100) } else { std.num.max(v.set.places, 1) - 1 }
+            settings_changed(mut v)
+        }
+        "flip" => {
+            if arg == "zeroes" { v.set.zeroes = !v.set.zeroes } else { v.set.grouped = !v.set.grouped }
+            settings_changed(mut v)
+        }
+        "favorites" => v.layers.push(Layer { name: "favorites", fields: [Field {}] })
+        "favorite" => {
+            let names: Vec<str> = []
+            for f in v.set.favorites { if f != arg { names.push(f.clone()) } }
+            if names.len() == v.set.favorites.len() { names.push(arg.clone()) }
+            v.set.favorites = names
+            settings_changed(mut v)
+        }
+        "open" => v.asks.push(.Open(arg.clone()))
+        "quit-now" => v.asks.push(.QuitNow)
+        _ => return false
+    }
+    true
+}
+
+pub fn Face.act(mut v: Face, name: str, arg: str) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    if layer_act(mut v, name, arg) { return }
+    // What a menu offers closes it.
+    if name != "choose" && name != "refresh-rates" { v.layers = [] }
+    if v.mode == Mode.Conversion && v.convert_act(name, arg) { return }
+    let converting = v.mode == Mode.Conversion
+    match name {
+        "insert-general" => v.pad.insert(arg)
+        "insert-digit" => v.pad.digit(std.text.parse_u64(arg) ?? 0)
+        "insert-brackets" => {
+            let part = arg.split(" ")
+            v.pad.brackets(part[0], part[1])
+        }
+        "insert-alpha" => v.pad.name(arg)
+        "insert-function" => v.pad.function(arg, false)
+        "insert-symbol-before" => v.pad.symbol(arg, false)
+        "insert-symbol-after" => v.pad.symbol(arg, true)
+        "insert-exponent" => v.pad.exponent(arg)
+        "insert-numeric-point" => v.pad.point()
+        "subtract" => v.pad.minus()
+        "square" => v.pad.square()
+        "nth-root" => v.pad.nth_root()
+        "logarithm" => v.pad.logarithm()
+        "undo" => if !converting { v.pad.undo() }
+        "redo" => if !converting { v.pad.redo() }
+        "clear" => v.pad.clear()
+        "clear-history" => if !converting {
+            v.rows = []
+            v.browse = 0
+        }
+        "solve" => v.calculate()
+        "factorize" => v.pad.factorize()
+        "backspace" => v.pad.backspace()
+        "set-number-mode" => {
+            let want: Script = if arg == "superscript" { .Super } else { .Sub }
+            if v.pad.mode == want {
+                v.pad.set_mode(.Normal)
+            } else {
+                v.pad.set_mode(want)
+                if !v.pad.has_selection() { v.pad.trim_before() }
+            }
+        }
+        "set-angle-units" => {
+            v.set.angle = angle_at((angle_index(v.set.angle) + 2) % 3)
+            settings_changed(mut v)
+        }
+        "set-base" => set_base(mut v, (std.text.parse_u64(arg) ?? 10).to_i64())
+        "set-word-size" => {
+            v.set.word = std.text.parse_u64(arg) ?? 64
+            settings_changed(mut v)
+        }
+        "toggle-bit" => v.pad.toggle_bit(std.text.parse_u64(arg) ?? 0)
+        "insert-character" => v.layers.push(Layer { name: "character", fields: [Field {}] })
+        "launch-finc-dialog" => for i in 0..FINANCE.len() {
+            if FINANCE[i].name != arg { continue }
+            let l = Layer { name: "finance", n: i }
+            for _ in FINANCE[i].fields.split("|") { l.fields.push(Field.of("0")) }
+            v.layers.push(move l)
+        }
+        "currency-conversion" => {
+            v.set.category = "currency"
+            v.go(.Conversion)
+            v.from_finance = true
+        }
+        "back" => v.go(.Financial)
+        "inverse" => v.inverse = !v.inverse
+        "page" => v.page = std.text.parse_u64(arg) ?? 1
+        "menu" => open_menu(mut v, arg)
+        "choose" => open_choices(mut v, arg)
+        "mode" => if mode_named(arg) is .Some(m) { v.go(m) }
+        "number-format" => if style_named(arg) is .Some(s) {
+            v.set.style = s
+            settings_changed(mut v)
+        }
+        "recall" => v.pad.set_text(arg)
+        "answer" => v.pad.insert(arg)
+        "copy" => copy(mut v)
+        "paste" => v.asks.push(.Paste)
+        "preferences" | "about" => v.layers.push(Layer { name: name.clone() })
+        "shortcuts" => v.layers.push(Layer { name: name.clone(), fields: [Field {}] })
+        "refresh-rates" => {
+            v.layers = []
+            v.asks.push(.FreshRates)
+        }
+        "new-window" => v.asks.push(.NewWindow)
+        "help" => v.asks.push(.Open("help:gnome-calculator"))
+        "close" | "window-close" => v.open = false
+        "window-minimize" => v.asks.push(.Minimize)
+        "window-maximize" => v.asks.push(.Maximize)
+        _ => {}
+    }
+}
+
+/// Change the mode, and the window's width with it.
+pub fn Face.go(mut v: Face, m: Mode) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    if v.mode == m { return }
+    v.show_mode(m)
+    v.asks.push(.Width(mode_width(m)))
+}
+
+priv fn copy(mut v: Face) {
+    let s = if v.mode == Mode.Conversion {
+        v.conv.field[v.conv.side].string()
+    } else if v.pad.has_selection() {
+        str_of(v.pad.text[std.num.min(v.pad.cursor, v.pad.anchor)..std.num.max(v.pad.cursor, v.pad.anchor)])
+    } else {
+        v.pad.display()
+    }
+    if s != "" { v.asks.push(.Copy(s.replace(v.pad.f.separator, ""))) }
+}
+
+/// Text from the clipboard, in one line.
+pub fn Face.paste(mut v: Face, text: str) needs { Mpc, Intl } {
+    let s = text.trim().replace("\n", " ")
+    if s == "" { return }
+    if v.layers.len() > 0 {
+        let i = v.layers.len() - 1
+        let k = v.layers[i].on
+        if k < v.layers[i].fields.len() {
+            v.layers[i].fields[k].insert(s)
+            field_edited(mut v, i)
+        }
+    } else if v.mode == Mode.Conversion {
+        v.convert_type(s, true)
+    } else {
+        v.pad.insert(s)
+    }
+}
+
+// ---- names and forms -----------------------------------------------------------------------
+
+priv const OPERATORS: [str; 9] = ["mod", "and", "nand", "or", "nor", "xor", "xnor", "nxor", "not"]
+priv const LETTERS: str = "x; y; z; u; v; w; a; b; c; d"
+
+/// Why a name cannot be used, or "".
+priv fn refusal(v: Face, name: str, functions: bool) -> str needs { Intl } {
+    let low = std.text.lower(name)
+    let operator = among(OPERATORS, low) || low == intl("in") || low == intl("to")
+    let reserved = low == "_" || low == "rand"
+    for k in CONSTANTS { if k.symbol == name { reserved = true } }
+    if functions {
+        let builtin = false
+        for f in BUILTINS { if f.name == name { builtin = true } }
+        for x in v.pad.e.vars { if x.name == name { reserved = true } }
+        if reserved { return intl("Can not use defined variable or constant names") }
+        if builtin || operator { return intl("Can not use built-in function or operator names") }
+    } else {
+        if v.pad.e.is_function(name) || operator { return intl("Can not use defined function or operator names") }
+        if reserved { return intl("Can not use built-in variable or constant names") }
+    }
+    let first = true
+    for u in chars_of(name) {
+        let digit = u >= '0' && u <= '9'
+        if first && digit { return intl(if functions { "Function name can not start with a digit" } else { "Variable name can not start with a digit" }) }
+        if !digit && !is_word_char(u) {
+            return intl(if functions { "Function name can only contain digits, letters and underscores" } else { "Variable name can only contain digits, letters and underscores" })
+        }
+        first = false
+    }
+    ""
+}
+
+/// A field of a layer was edited.
+priv fn field_edited(mut v: Face, i: u64) needs { Intl } {
+    let name = v.layers[i].name.clone()
+    if name == "memory" || name == "function" {
+        for k in 0..v.layers[i].fields[0].text.len() { if v.layers[i].fields[0].text[k] == ' ' { v.layers[i].fields[0].text[k] = '_' } }
+        let s = v.layers[i].fields[0].string()
+        v.layers[i].error = if s == "" { "" } else { refusal(v, s, name == "function") }
+    } else if name != "finance" && name != "character" {
+        v.layers[i].scroll = 0.0
+    }
+}
+
+/// Start a function's definition, or store the number shown.
+priv fn name_done(mut v: Face, i: u64, functions: bool) needs { Mpc, Intl } {
+    let name = v.layers[i].fields[0].string()
+    if name == "" || v.layers[i].error != "" { return }
+    if functions {
+        let n = v.layers[i].n
+        v.layers = []
+        v.pad.clear()
+        v.pad.insert("$name(${LETTERS[0..3 * n - 2]})=")
+        return
+    }
+    v.pad.store(name)
+    v.layers[i].fields[0].set("")
+    v.layers[i].names = v.own_names(false)
+}
+
+/// Work out what a form asks for, and close it.
+priv fn form_done(mut v: Face, i: u64) needs { Mpc, Intl } {
+    let texts: Vec<str> = []
+    for f in v.layers[i].fields { texts.push(f.string()) }
+    let n = v.layers[i].n
+    let character = v.layers[i].name == "character"
+    if character && texts[0] == "" { return }
+    v.layers.truncate(v.layers.len() - 1)
+    v.focus = ""
+    let mark = v.pad.e.m.mark()
+    if character {
+        let x = v.pad.e.m.uint(char_code(texts[0], n))
+        v.pad.insert_number(x)
+    } else {
+        let args: Vec<Num> = []
+        for t in texts {
+            let s = t.trim().replace(v.pad.f.radix, ".")
+            args.push(v.pad.e.m.parse(s, 10) ?? v.pad.e.m.int(0))
+        }
+        v.pad.e.m.reset_error()
+        let z = finance(mut v.pad.e.m, n, args)
+        v.pad.set_number(z, false, 0)
+        if v.pad.e.m.error != "" { v.pad.status = intl(v.pad.e.m.error) }
+    }
+    v.pad.e.m.release(mark)
+}
+
+// ---- keyboard ------------------------------------------------------------------------------
+
+pub fn Face.key(mut v: Face, symbol: u32, scalar: u32, held: u32) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    v.tip = ""
+    v.busy = true
+    // Shift shows the inverse functions.
+    if symbol == 0xFFE1 || symbol == 0xFFE2 { v.inverse = true }
+    let mods = held & (HELD_CTRL | HELD_ALT)
+    let low = if symbol >= 'A' && symbol <= 'Z' { symbol + 32 } else { symbol }
+    if v.layers.len() > 0 {
+        layer_key(mut v, symbol, low, scalar, held)
+        return
+    }
+    if shortcut(mut v, low, held) { return }
+    if symbol == 0xFF09 || symbol == 0xFE20 {
+        v.step_focus(symbol == 0xFE20 || held & HELD_SHIFT != 0)
+        return
+    }
+    if v.focus != "" {
+        if (symbol == 0xFF0D || symbol == 0xFF8D || symbol == ' ') && mods == 0 { return press_focus(mut v) }
+        if symbol == 0xFF1B {
+            v.focus = ""
+            return
+        }
+        // Typing goes to the display, wherever the focus was.
+        if scalar != 0 || symbol == 0xFF08 { v.focus = "" }
+    }
+    if v.mode == Mode.Conversion {
+        let _ = v.convert_key(symbol, scalar, held)
+        return
+    }
+    if mods == HELD_CTRL && v.mode == Mode.Programming {
+        let base: i64 = match low {
+            'b' => 2
+            'o' => 8
+            'd' => 10
+            'h' => 16
+            _ => 0
+        }
+        if base != 0 { return set_base(mut v, base) }
+    }
+    if !press(mut v, symbol, scalar, held) { plain_key(mut v, symbol, scalar, held) }
+}
+
+/// The keys that work wherever the focus is in the window. `false` for any other.
+priv fn shortcut(mut v: Face, key: u32, held: u32) -> bool needs { Mpc, Intl, Glib, std.mem.Arena } {
+    let mods = held & (HELD_CTRL | HELD_ALT)
+    let (name, arg) = if mods == HELD_CTRL | HELD_ALT {
+        match key {
+            'b' => ("mode", "basic")
+            'a' => ("mode", "advanced")
+            'f' => ("mode", "financial")
+            'p' => ("mode", "programming")
+            'k' | 't' => ("mode", "keyboard")
+            'c' => ("mode", "conversion")
+            _ => ("", "")
+        }
+    } else if mods == HELD_CTRL {
+        match key {
+            'c' => ("copy", "")
+            'v' => ("paste", "")
+            'z' => (if held & HELD_SHIFT != 0 { "redo" } else { "undo" }, "")
+            0xFF1B => ("clear-history", "")
+            ',' => ("preferences", "")
+            'w' => ("close", "")
+            'q' => ("quit", "")
+            'n' => ("new-window", "")
+            '?' => ("shortcuts", "")
+            _ => ("", "")
+        }
+    } else if mods == 0 {
+        match key {
+            0xFFBE => ("help", "")
+            0xFFC7 => ("menu", "main")
+            _ => ("", "")
+        }
+    } else {
+        ("", "")
+    }
+    if name == "" { return false }
+    if name == "quit" { v.asks.push(.Quit) } else { v.act(name, arg) }
+    true
+}
+
+/// A key in the display with a meaning of its own.
+priv fn press(mut v: Face, pressed: u32, scalar: u32, held: u32) -> bool needs { Mpc, Intl, Glib, std.mem.Arena } {
+    let mods = held & (HELD_CTRL | HELD_ALT)
+    let key = pressed
+    if (key == 0xFF1B && mods == 0) || (key == 0xFFFF && mods & HELD_CTRL != 0) {
+        v.pad.clear()
+        return true
+    }
+    let digit = keypad_digit(key)
+    if digit != 0 { key = digit }
+    // `=` solves, unless it is part of a definition being typed.
+    if (key == '=' || key == 0xFFBD) && !v.pad.wants_equals() { key = 0xFF8D }
+    if key == 0xFF0D || key == 0xFF8D {
+        v.calculate()
+        return true
+    }
+    if is_point_key(key) {
+        v.pad.point()
+        return true
+    }
+    if mods == 0 {
+        let c = if digit != 0 { digit } else { scalar }
+        let s = match c {
+            '*' => "×"
+            '>' => ">"
+            '<' => "<"
+            '/' => "÷"
+            '\'' => "′"
+            '"' => "″"
+            _ => ""
+        }
+        if s != "" {
+            v.pad.insert(s)
+            return true
+        }
+        if c == '-' {
+            v.pad.minus()
+            return true
+        }
+        let d = digit_of(c)
+        if v.pad.f.base == 16 && d >= 10 && d < 16 {
+            v.pad.digit(d.to_u64())
+            return true
+        }
+    }
+    if mods == HELD_CTRL {
+        if key == 'e' {
+            v.pad.exponent("×10")
+            return true
+        }
+        if key == 'f' {
+            v.pad.factorize()
+            return true
+        }
+        let s = match key {
+            '[' => "⌈"
+            ']' => "⌉"
+            'i' => "⁻¹"
+            'p' => "π"
+            't' => "τ"
+            'r' => "√"
+            'o' => if v.mode == Mode.Programming { "" } else { "°" }
+            'u' => "µ"
+            '-' => "⁻"
+            '\'' => "°"
+            _ => ""
+        }
+        if s != "" {
+            v.pad.insert(s)
+            return true
+        }
+    }
+    if mods == HELD_ALT {
+        if key == 0xFF51 || key == 0xFF53 {
+            walk_history(mut v, if key == 0xFF51 { -1 } else { 1 })
+            return true
+        }
+        if key == '[' || key == ']' {
+            v.pad.insert(if key == '[' { "⌊" } else { "⌋" })
+            return true
+        }
+    }
+    let d: u32 = if key >= 0xFFB0 && key <= 0xFFB9 { key - 0xFFB0 } else if key >= '0' && key <= '9' { key - '0' } else { 10 }
+    if d < 10 {
+        let was = v.pad.mode
+        if mods == HELD_CTRL || was == Script.Super {
+            if !v.pad.has_selection() { v.pad.trim_before() }
+            v.pad.insert(superscript(d.to_i64()))
+            return true
+        }
+        if mods == HELD_ALT || was == Script.Sub {
+            if !v.pad.has_selection() { v.pad.trim_before() }
+            v.pad.insert(std.text.from_scalar(0x2080 + d))
+            return true
+        }
+        if digit != 0 && mods == 0 {
+            v.pad.digit(d.to_u64())
+            return true
+        }
+    }
+    false
+}
+
+/// A key as any text field takes it.
+priv fn plain_key(mut v: Face, key: u32, scalar: u32, held: u32) needs { Mpc, Intl } {
+    let mods = held & (HELD_CTRL | HELD_ALT)
+    if caret_after(v.pad.text, v.pad.cursor, v.pad.anchor, key, held) is .Some(at) {
+        v.pad.cursor = at
+        if held & HELD_SHIFT == 0 { v.pad.anchor = at }
+        return
+    }
+    if key == 0xFF08 && mods == HELD_CTRL && !v.pad.has_selection() { v.pad.anchor = caret_after(v.pad.text, v.pad.cursor, v.pad.cursor, 0xFF51, HELD_CTRL) ?? 0 }
+    if key == 0xFF08 { return v.pad.backspace() }
+    if key == 0xFFFF {
+        if !v.pad.has_selection() && v.pad.cursor < v.pad.text.len() {
+            v.pad.cursor += 1
+            v.pad.anchor = v.pad.cursor
+        } else if !v.pad.has_selection() {
+            return
+        }
+        return v.pad.backspace()
+    }
+    if mods == HELD_CTRL && key == 'a' {
+        v.pad.anchor = 0
+        v.pad.cursor = v.pad.text.len()
+    }
+    if mods == HELD_CTRL && key == 'x' && v.pad.has_selection() {
+        copy(mut v)
+        v.pad.backspace()
+    }
+    if scalar != 0 && mods == 0 { v.pad.insert(std.text.from_scalar(scalar)) }
+}
+
+/// A key while a menu or a dialog is open.
+priv fn layer_key(mut v: Face, key: u32, low: u32, scalar: u32, held: u32) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    let i = v.layers.len() - 1
+    let name = v.layers[i].name.clone()
+    let mods = held & (HELD_CTRL | HELD_ALT)
+    let has_field = !v.layers[i].fields.is_empty() && v.layers[i].page != "" == (name == "pick")
+    let enter = key == 0xFF0D || key == 0xFF8D
+    if key == 0xFF1B || (mods == HELD_CTRL && low == 'w' && is_dialog(name)) { return v.act("dismiss", "") }
+    if mods == HELD_CTRL && low == 'q' {
+        v.asks.push(.Quit)
+        return
+    }
+    if key == 0xFFC7 && !is_dialog(name) { return v.act("dismiss", "") }
+    if key == 0xFF09 || key == 0xFE20 { return v.step_focus(key == 0xFE20 || held & HELD_SHIFT != 0) }
+    if key == 0xFF54 || key == 0xFF52 {
+        if name == "finance" {
+            let k = v.layers[i].on
+            if key == 0xFF54 && k + 1 < v.layers[i].fields.len() { v.layers[i].on = k + 1 }
+            if key == 0xFF52 && k > 0 { v.layers[i].on = k - 1 }
+            return
+        }
+        if name == "pick" { return step_choice(mut v, i, key == 0xFF54) }
+        return v.step_focus(key == 0xFF52)
+    }
+    if key == 0xFF56 || key == 0xFF55 {
+        v.layers[i].scroll += if key == 0xFF56 { 300.0 } else { -300.0 }
+        return
+    }
+    if v.focus != "" && (enter || (key == ' ' && !has_field)) { return press_focus(mut v) }
+    if enter {
+        let last = v.layers[i].fields.len()
+        match name {
+            "memory" | "function" => v.act("name-done", "")
+            "finance" => if v.layers[i].on + 1 < last {
+                v.layers[i].on += 1
+                v.layers[i].fields[v.layers[i].on].select_all()
+            } else {
+                v.act("form-done", "")
+            }
+            "character" => v.act("form-done", "")
+            "quit" => v.act("dismiss", "")
+            "pick" => {
+                let found = v.matches(i)
+                if found.len() > 0 { v.act("pick", "${found[0]}") }
+            }
+            _ => {}
+        }
+        return
+    }
+    if !has_field { return }
+    if mods == HELD_CTRL && low == 'v' {
+        v.asks.push(.Paste)
+        return
+    }
+    let k = v.layers[i].on
+    if mods == HELD_CTRL && (low == 'c' || low == 'x') {
+        let s = v.layers[i].fields[k].selected()
+        if s != "" { v.asks.push(.Copy(s)) }
+        if low == 'x' { let _ = v.layers[i].fields[k].drop_selection() }
+        field_edited(mut v, i)
+        return
+    }
+    let before = v.layers[i].fields[k].string()
+    let _ = v.layers[i].fields[k].key(key, scalar, held)
+    if v.layers[i].fields[k].string() != before {
+        v.focus = ""
+        field_edited(mut v, i)
+    }
+}
+
+/// Go to the next or the last choice of a list, keeping it in sight.
+priv fn step_choice(mut v: Face, i: u64, down: bool) {
+    let found = v.matches(i)
+    if found.is_empty() { return }
+    let at: Option<u64> = .None
+    for k in 0..found.len() {
+        if v.focus == "pick|${found[k]}" || (v.focus == "" && found[k] == v.layers[i].n) { at = .Some(k) }
+    }
+    let to: u64 = 0
+    if at is .Some(k) { to = if down { std.num.min(k + 1, found.len() - 1) } else { std.num.max(k, 1) - 1 } }
+    v.focus = "pick|${found[to]}"
+    let y = 37.0 * to.to_f64()
+    v.layers[i].scroll = std.f64.clamp(v.layers[i].scroll, y - 220.0, y)
+}
+
+/// Where the places of the topmost layer begin among the spots.
+priv fn first_spot(v: Face) -> u64 {
+    if v.layers.is_empty() { return 0 }
+    for k in 0..v.spots.len() {
+        let i = v.spots.len() - 1 - k
+        if v.spots[i].x == 0.0 && v.spots[i].y == 0.0 && v.spots[i].w == v.w && v.spots[i].h == v.h { return i + 1 }
+    }
+    0
+}
+
+/// Move the focus to the next place that does something.
+pub fn Face.step_focus(mut v: Face, back: bool) {
+    let stops: Vec<str> = []
+    let from = first_spot(v)
+    let now = v.focus.clone()
+    let layered = v.layers.len() > 0
+    let top = std.num.max(v.layers.len(), 1) - 1
+    let fields = layered && !v.layers[top].fields.is_empty()
+    if now == "" && fields { now = "text|${v.layers[top].on}" }
+    for i in from..v.spots.len() {
+        let s = v.spots[i]
+        if s.act == "" || s.act == "row" || s.act == "recall" || s.act == "answer" || s.act == "toggle-bit" { continue }
+        if s.act.starts_with("window-") || (s.act == "text" && !layered) { continue }
+        stops.push("${s.act}|${s.arg}")
+    }
+    if stops.is_empty() { return }
+    let to = if back { stops.len() - 1 } else { 0 }
+    let found = false
+    for i in 0..stops.len() {
+        if stops[i] != now || found { continue }
+        found = true
+        // Past the last one of the window is the display again.
+        if (back && i == 0) || (!back && i + 1 == stops.len()) {
+            if !layered {
+                v.focus = ""
+                return
+            }
+        } else {
+            to = if back { i - 1 } else { i + 1 }
+        }
+    }
+    v.focus = stops[to].clone()
+    if layered && v.focus.starts_with("text|") {
+        let k = std.text.parse_u64(v.focus[5..]) ?? 0
+        v.layers[top].on = k
+        v.layers[top].fields[k].select_all()
+        v.focus = ""
+    }
+}
+
+priv fn press_focus(mut v: Face) needs { Mpc, Intl, Glib, std.mem.Arena } {
+    let at = v.focus.find("|") ?? 0
+    let name = v.focus[0..at].clone()
+    let arg = v.focus[at + 1..].clone()
+    v.act(name, arg)
+}
+
+// ---- pointer -------------------------------------------------------------------------------
+
+/// The pointer moved. `true` if that changes the picture.
+pub fn Face.moved(mut v: Face, mut p: Painter, x: f64, y: f64) -> bool needs { Draw, Sys, std.mem.Arena } {
+    let was = v.under()
+    v.x = x
+    v.y = y
+    if v.drag != "" {
+        aim(mut v, mut p, false)
+        return true
+    }
+    let now = v.under()
+    if was == now { return false }
+    v.tip = ""
+    v.over = clock_ms()
+    true
+}
+
+/// The text cursor under the pointer.
+pub fn Face.wants_bar(v: Face) -> bool {
+    if v.under() is .Some(i) { v.spots[i].size > 0.0 } else { false }
+}
+
+/// Put the text cursor where the pointer is; `fresh` drops the selection.
+priv fn aim(mut v: Face, mut p: Painter, fresh: bool) needs { Draw, Sys, std.mem.Arena } {
+    for i in 0..v.spots.len() {
+        let k = v.spots.len() - 1 - i
+        if v.spots[k].act != "text" || v.spots[k].arg != v.drag { continue }
+        let (left, size, font) = (v.spots[k].left, v.spots[k].size, v.spots[k].font)
+        let x = v.x - left
+        match v.drag {
+            "display" => {
+                v.pad.cursor = index_at(mut p, v.pad.text, x, v.pad.ans_at, size, font)
+                if fresh { v.pad.anchor = v.pad.cursor }
+            }
+            "from" | "to" => {
+                let s = if v.drag == "from" { 0 } else { 1 }
+                let at = index_at(mut p, v.conv.field[s].text, x, .None, size, font)
+                v.conv.field[s].cursor = at
+                if fresh { v.conv.field[s].anchor = at }
+            }
+            _ => {
+                let l = std.num.max(v.layers.len(), 1) - 1
+                let f = std.text.parse_u64(v.drag) ?? 0
+                if v.layers.is_empty() || f >= v.layers[l].fields.len() { return }
+                let at = index_at(mut p, v.layers[l].fields[f].text, x, .None, size, font)
+                v.layers[l].fields[f].cursor = at
+                if fresh { v.layers[l].fields[f].anchor = at }
+            }
+        }
+        return
+    }
+}
+
+/// Select the word at the text cursor, or everything.
+priv fn select_more(mut v: Face, all: bool) {
+    match v.drag {
+        "display" => {
+            let (a, b) = if all { (0u64, v.pad.text.len()) } else { word_at(v.pad.text, v.pad.cursor) }
+            v.pad.anchor = a
+            v.pad.cursor = b
+        }
+        "from" | "to" => {
+            let s = if v.drag == "from" { 0 } else { 1 }
+            let (a, b) = if all { (0u64, v.conv.field[s].text.len()) } else { word_at(v.conv.field[s].text, v.conv.field[s].cursor) }
+            v.conv.field[s].anchor = a
+            v.conv.field[s].cursor = b
+        }
+        _ => {
+            if v.layers.is_empty() { return }
+            let l = v.layers.len() - 1
+            let f = v.layers[l].on
+            v.layers[l].fields[f].select_all()
+        }
+    }
+}
+
+/// A pointer button went down or up. A place acts when it is let go where it was pressed.
+pub fn Face.button(mut v: Face, mut p: Painter, code: u32, down: bool) needs { Draw, Sys, Mpc, Intl, Glib, std.mem.Arena } {
+    v.tip = ""
+    v.busy = true
+    let at = v.under()
+    if !down {
+        if code != 0x110 { return }
+        let was = v.pressed.clone()
+        v.pressed = ""
+        v.drag = ""
+        if was == "" { return }
+        if at is .Some(i) {
+            if "${v.spots[i].act}|${v.spots[i].arg}" != was || v.spots[i].act == "text" { return }
+            let name = v.spots[i].act.clone()
+            let arg = v.spots[i].arg.clone()
+            v.focus = ""
+            v.act(name, arg)
+        }
+        return
+    }
+    let now = clock_ms()
+    let near = std.f64.abs(v.x - v.last_x) < 5.0 && std.f64.abs(v.y - v.last_y) < 5.0
+    v.clicks = if near && now - v.last_press < 400 { v.clicks + 1 } else { 1 }
+    v.last_press = now
+    v.last_x = v.x
+    v.last_y = v.y
+    let bare = if at is .Some(i) { false } else { true }
+    if bare {
+        if v.y >= 46.0 { return }
+        if code == 0x111 { v.asks.push(.WindowMenu) }
+        if code == 0x110 { v.asks.push(if v.clicks == 2 { .Maximize } else { .Move }) }
+        return
+    }
+    let i = at ?? 0
+    let name = v.spots[i].act.clone()
+    let arg = v.spots[i].arg.clone()
+    if name == "dismiss" && v.spots[i].w == v.w {
+        // A press outside a menu closes it at once.
+        v.act("dismiss", "")
+        return
+    }
+    if name != "text" {
+        if code == 0x110 { v.pressed = "$name|$arg" }
+        return
+    }
+    v.focus = ""
+    v.drag = arg.clone()
+    if v.layers.len() > 0 {
+        let l = v.layers.len() - 1
+        v.layers[l].on = std.text.parse_u64(arg) ?? 0
+    } else if arg == "from" || arg == "to" {
+        v.take_side(if arg == "from" { 0 } else { 1 })
+    }
+    if code == 0x111 {
+        v.drag = ""
+        if v.layers.len() > 0 { return }
+        if v.mode == Mode.Conversion { v.conv.field[v.conv.side].select_all() }
+        v.layers.push(Layer { name: "edit", at: v.x, top: v.y, bottom: v.y })
+        return
+    }
+    if code != 0x110 {
+        v.drag = ""
+        return
+    }
+    v.pressed = "$name|$arg"
+    aim(mut v, mut p, true)
+    if v.clicks > 1 {
+        select_more(mut v, v.clicks > 2)
+        v.drag = ""
+    }
+}
+
+/// The wheel scrolls what is under the pointer.
+pub fn Face.wheel(mut v: Face, dx: f64, dy: f64) {
+    v.tip = ""
+    // Three lines to a notch, which is worth 10 or 15.
+    let by = dy * 4.0
+    if v.layers.len() > 0 {
+        let i = v.layers.len() - 1
+        v.layers[i].scroll += by
+        return
+    }
+    let on_text = false
+    if v.under() is .Some(i) { on_text = v.spots[i].arg == "display" }
+    if on_text { v.slide = std.f64.max(v.slide + dx * 2.0 + dy * 2.0, 0.0) } else { v.back -= by }
+}
+
+/// When the picture next changes by itself, 0 for never; and whether it has just done so.
+pub fn Face.tick(mut v: Face, active: bool) -> (i64, bool) needs { Sys } {
+    let now = clock_ms()
+    let next: i64 = 0
+    let changed = false
+    // The text cursor blinks for ten seconds after the last deed, then stays.
+    if active && (v.layers.is_empty() || !v.layers[v.layers.len() - 1].fields.is_empty()) {
+        let gone = now - v.awake
+        let on = gone >= 10_000 || gone / 600 % 2 == 0
+        if on != v.caret {
+            v.caret = on
+            changed = true
+        }
+        if gone < 10_000 { next = v.awake + (gone / 600 + 1) * 600 }
+    }
+    if v.tip == "" && v.pressed == "" && v.under() is .Some(i) && v.spots[i].tip != "" {
+        let due = v.over + 500
+        if v.over > 0 && now >= due {
+            v.tip = v.spots[i].tip.clone()
+            v.over = 0
+            changed = true
+        } else if v.over > 0 && (next == 0 || due < next) {
+            next = due
+        }
+    }
+    (next, changed)
+}
