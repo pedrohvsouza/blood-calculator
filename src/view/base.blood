@@ -1,0 +1,111 @@
+namespace calc
+
+// Files, text and the locale, through GLib, which HarfBuzz brings along anyway.
+
+pub const VERSION: str = "0.1.0"
+pub const APP_ID: str = "org.blood.Calculator"
+
+pub extern service Glib {
+    fn free(p: u64) = "g_free";
+    /// The string at `p`: the whole of it contains "" from its start.
+    fn str_at(p: u64, len: i64, find: std.ffi.CStr) -> std.ffi.CStr = "g_strstr_len";
+    fn langinfo(item: i32) -> std.ffi.CStr = "nl_langinfo";
+    fn bindtextdomain(domain: std.ffi.CStr, dir: std.ffi.CStr) -> std.ffi.CStr = "bindtextdomain";
+    fn bind_codeset(domain: std.ffi.CStr, codeset: std.ffi.CStr) -> std.ffi.CStr = "bind_textdomain_codeset";
+    fn config_dir() -> std.ffi.CStr = "g_get_user_config_dir";
+    fn data_dir() -> std.ffi.CStr = "g_get_user_data_dir";
+    fn cache_dir() -> std.ffi.CStr = "g_get_user_cache_dir";
+    fn collate(a: std.ffi.CStr, b: std.ffi.CStr) -> i32 = "g_utf8_collate";
+    fn mkdirs(path: std.ffi.CStr, mode: i32) -> i32 = "g_mkdir_with_parents";
+    fn file_get(path: std.ffi.CStr, mut text: u64, len: u64, err: u64) -> i32 = "g_file_get_contents";
+    fn file_set(path: std.ffi.CStr, text: std.ffi.CStr, len: i64, err: u64) -> i32 = "g_file_set_contents";
+    fn run(command: std.ffi.CStr, mut out: u64, err: u64, status: u64, error: u64) -> i32 = "g_spawn_command_line_sync";
+}
+
+/// `s` for the length of the current scope.
+pub fn cs(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    std.ffi.CStr.from_str(s) catch { _ => std.ffi.CStr.from_str(s.replace("\0", "")) ?? c"" }
+}
+
+/// Own a string GLib allocated; `""` for null.
+pub fn take_text(p: u64) -> str needs { Glib } {
+    if p == 0 { return "" }
+    let s = Glib.str_at(p, -1, c"").to_str() ?? ""
+    Glib.free(p)
+    s
+}
+
+/// What a program writes to its output.
+pub fn output_of(command: str) -> str needs { Glib, std.mem.Arena } {
+    let p: u64 = 0
+    if Glib.run(cs(command), mut p, 0, 0, 0) == 0 { return "" }
+    take_text(p)
+}
+
+priv fn read_file(path: str) -> str needs { Glib, std.mem.Arena } {
+    let p: u64 = 0
+    if Glib.file_get(cs(path), mut p, 0, 0) == 0 { return "" }
+    take_text(p)
+}
+
+priv fn write_file(dir: str, name: str, text: str) needs { Glib, std.mem.Arena } {
+    let _ = Glib.mkdirs(cs(dir), 0o700)
+    // Failing to save is no reason to disturb a calculation.
+    let _ = Glib.file_set(cs("$dir/$name"), cs(text), -1, 0)
+}
+
+priv fn folder(base: std.ffi.CStr) -> str { "${base.to_str() ?? "."}/blood-calculator" }
+
+pub fn read_data(name: str) -> str needs { Glib, std.mem.Arena } { read_file("${folder(Glib.data_dir())}/$name") }
+pub fn write_data(name: str, text: str) needs { Glib, std.mem.Arena } { write_file(folder(Glib.data_dir()), name, text) }
+pub fn read_cache(name: str) -> str needs { Glib, std.mem.Arena } { read_file("${folder(Glib.cache_dir())}/$name") }
+pub fn write_cache(name: str, text: str) needs { Glib, std.mem.Arena } { write_file(folder(Glib.cache_dir()), name, text) }
+pub fn read_settings() -> Settings needs { Glib, std.mem.Arena } { Settings.parse(read_file("${folder(Glib.config_dir())}/settings")) }
+pub fn write_settings(s: Settings) needs { Glib, std.mem.Arena } { write_file(folder(Glib.config_dir()), "settings", s.text()) }
+
+/// Separators as the locale has them.
+pub fn locale_format() -> Format needs { Glib } {
+    // RADIXCHAR and THOUSEP.
+    let radix = Glib.langinfo(0x10000).to_str() ?? "."
+    let mark = Glib.langinfo(0x10001).to_str() ?? ""
+    Format { radix: if radix == "" { "." } else { radix }, separator: if mark == "" { NARROW_SPACE } else { mark } }
+}
+
+/// The fonts of the interface in one style, best first. fontconfig is asked once, and its answer
+/// kept: loading it here would take more memory than everything else together.
+pub fn font_names(style: str) -> Vec<str> needs { Glib, std.mem.Arena } {
+    let text = read_cache("fonts-$style")
+    if text == "" {
+        let how = match style {
+            "bold" => ":bold"
+            "italic" => ":italic"
+            _ => ""
+        }
+        text = output_of("fc-match -s -f '%{file}\\n' 'Sans:size=11$how'")
+        write_cache("fonts-$style", text)
+    }
+    let v: Vec<str> = []
+    for line in text.lines() { if line != "" { v.push(line.clone()) } }
+    v
+}
+
+/// Keypad keys as digits even with Num Lock off; `0` for any other key.
+pub fn keypad_digit(key: u32) -> u32 {
+    match key {
+        0xFF9E => '0'
+        0xFF9C => '1'
+        0xFF99 => '2'
+        0xFF9B => '3'
+        0xFF96 => '4'
+        0xFF9D => '5'
+        0xFF98 => '6'
+        0xFF95 => '7'
+        0xFF97 => '8'
+        0xFF9A => '9'
+        0xFF9F => '.'
+        _ => 0
+    }
+}
+
+/// `.` and `,`, on the keypad too, all mean the locale's decimal point.
+pub fn is_point_key(key: u32) -> bool { key == 0xFFAE || key == 0xFFAC || key == '.' || key == 0xABD || key == ',' }

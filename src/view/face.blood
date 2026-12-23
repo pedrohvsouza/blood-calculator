@@ -47,8 +47,8 @@ priv fn centred(mut p: Painter, s: str, x: f64, y: f64, w: f64, h: f64, px: f64,
 priv fn rich(mut p: Painter, s: str, x: f64, y: f64, px: f64, font: u64, dry: bool) -> f64 needs { Draw, Sys, std.mem.Arena } {
     if !s.contains("<") { return p.text(s, x, y, px, font, dry) }
     let at = x
-    let (rise, fall) = (0.0, 0.0)
-    let (style, size, shift) = (font, px, 0.0)
+    let (rise, fall) = (0.0f64, 0.0f64)
+    let (style, size, shift) = (font, px, 0.0f64)
     for piece in s.split("<") {
         let end = piece.find(">") ?? 0
         let tag = if piece.contains(">") { piece[0..end].clone() } else { "" }
@@ -104,7 +104,7 @@ pub fn Face.draw(mut v: Face, mut p: Painter, w: f64, h: f64, active: bool) need
 priv fn title_bar(mut v: Face, mut p: Painter, w: f64, active: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
     p.ink(0x2e2e32, 1.0)
     p.fill(0.0, 0.0, w, 46.0)
-    let shade = [0.31, 0.115, 0.066, 0.033, 0.01]
+    let shade: [f64; 5] = [0.31, 0.115, 0.066, 0.033, 0.01]
     for i in 0..5 {
         p.ink(0x000000, shade[i])
         p.fill(0.0, 46.0 + i.to_f64(), w, 1.0)
@@ -237,7 +237,7 @@ priv fn display(mut v: Face, mut p: Painter, x: f64, y: f64, w: f64, round: bool
 priv fn buttons(mut v: Face, mut p: Painter, w: f64, y: f64, wide: bool) needs { Draw, Sys, Intl, std.mem.Arena } {
     if w <= 700.0 {
         // The shadow of the display above.
-        let below = [0.12, 0.06, 0.05, 0.02]
+        let below: [f64; 4] = [0.12, 0.06, 0.05, 0.02]
         for i in 0..4 {
             p.ink(0x000000, below[i])
             p.fill(0.0, y + i.to_f64(), w, 1.0)

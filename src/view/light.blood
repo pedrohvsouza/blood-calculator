@@ -1,35 +1,19 @@
 namespace calc
 
-/// The calculator without GTK.
-pub fn light() -> u8 needs { std.sys.Env } {
-    let args = std.os.args()
-    let dir = std.os.env("XDG_RUNTIME_DIR") ?? ""
-    let name = std.os.env("WAYLAND_DISPLAY") ?? "wayland-0"
-    let path = if name.starts_with("/") { name } else { "$dir/$name" }
-    provide { Sys, Draw, Keys, Gtk, Mpc, Intl, std.mem.Arena } {
-        let mode: Mode = if args.len() > 0 { mode_named(args[0]) ?? .Basic } else { .Basic }
-        run_light(path, mode)
-    }
-}
-
-priv fn font_names(style: str) -> Vec<str> needs { Gtk, std.mem.Arena } {
-    let v: Vec<str> = []
-    for line in read_cache("fonts-$style").lines() { if line != "" { v.push(line.clone()) } }
-    v
-}
-
-priv fn run_light(path: str, mode: Mode) -> u8 needs { Sys, Draw, Keys, Gtk, Mpc, Intl, std.mem.Arena } {
-    let _ = Sys.setlocale(6, c"")
+/// Run the calculator in a window of the desktop whose socket is at `path`. Returns the exit status.
+pub fn run_window(path: str, equations: Vec<str>, start: Option<Mode>) -> u8 needs { Sys, Draw, Keys, Glib, Mpc, Intl, std.mem.Arena } {
+    let set = read_settings()
+    let mode = start ?? set.mode
     let wide = mode != Mode.Basic && mode != Mode.Conversion
     let .Some(s) = Screen.open(path, intl("Calculator"), APP_ID, if wide { 700 } else { 360 }, 606) else { return 1 }
     let p = Painter.new(font_names("regular"), font_names("bold"), font_names("italic"))
     p.recall(read_cache("characters"))
-    let set = read_settings()
     let pad = Pad.new(Engine.new())
     pad.f = locale_format()
     pad.adopt(set)
     let v = Face { pad: move pad, set, mode: .Basic }
     v.show_mode(mode)
+    for line in equations { if line.trim() == "" { v.act("solve", "") } else { v.pad.set_text(line) } }
     let stale = true
     while v.open {
         if stale {

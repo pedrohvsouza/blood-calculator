@@ -44,7 +44,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
             "-s" | "--solve" => {
                 let answer = ""
                 let error = ""
-                provide { Gtk, Mpc, Intl } {
+                provide { Sys, Glib, Mpc, Intl } {
                     let r = solve_text(value)
                     answer = r.0
                     error = r.1
@@ -72,22 +72,26 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         std.sys.Stdio.write_err_bytes("$problem\n\n$USAGE")?
         return 2
     }
-    provide { Gtk, Mpc, Intl } {
+    let dir = std.os.env("XDG_RUNTIME_DIR") ?? ""
+    let name = std.os.env("WAYLAND_DISPLAY") ?? "wayland-0"
+    let path = if name.starts_with("/") { name } else { "$dir/$name" }
+    let status = provide { Sys, Draw, Keys, Glib, Mpc, Intl, std.mem.Arena } {
         start_locale()
-        run_app(equations, mode).to_u8()
+        run_window(path, equations, mode)
     }
+    if status != 0 { std.sys.Stdio.write_err_bytes("calc: no Wayland desktop at $path\n")? }
+    status
 }
 
-priv fn start_locale() needs { Gtk } {
+priv fn start_locale() needs { Glib, Sys } {
     // 6 is LC_ALL.
-    let _ = Gtk.setlocale(6, c"")
-    let _ = Gtk.bindtextdomain(c"gnome-calculator", c"/usr/share/locale")
-    let _ = Gtk.bind_codeset(c"gnome-calculator", c"UTF-8")
-    let _ = Gtk.textdomain(c"gnome-calculator")
+    let _ = Sys.setlocale(6, c"")
+    let _ = Glib.bindtextdomain(c"gnome-calculator", c"/usr/share/locale")
+    let _ = Glib.bind_codeset(c"gnome-calculator", c"UTF-8")
 }
 
 /// `--solve`: one calculation without a window. Returns its result, or what went wrong.
-priv fn solve_text(text: str) -> (str, str) needs { Gtk, Mpc, Intl } {
+priv fn solve_text(text: str) -> (str, str) needs { Sys, Glib, Mpc, Intl } {
     provide { std.mem.Arena } {
         start_locale()
         let f = locale_format()
