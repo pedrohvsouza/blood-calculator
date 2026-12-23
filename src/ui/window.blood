@@ -1,0 +1,954 @@
+namespace calc
+
+// One window: the display model, the widgets that mirror it, and the way between the two.
+//
+// The state lives in a `std.hot` box whose id GTK hands back to every callback. A callback takes
+// the state out, works, and puts it back. Signals GTK emits while the state is out come from the
+// program's own changes, find the box empty, and are dropped: nothing needs blocking.
+
+pub struct Win {
+    pub id: u64
+    /// The box of the `App`.
+    pub app: u64
+    pub pad: Pad
+    pub set: Settings
+    pub ui: Ui
+    pub mode: Mode = .Basic
+    /// The base kept for programming mode while another mode shows decimals.
+    pub prog_base: i64 = 10
+    pub inverse: bool = false
+    pub panels: Vec<Panel> = []
+    pub bits: Bits = Bits {}
+    pub pop: Pop = Pop {}
+    pub conv: Option<Conv> = .None
+    pub prefs: Prefs = Prefs {}
+    pub rows: Vec<Row> = []
+    priv last: str = ""
+    /// Where browsing the history with Alt and the arrows stands, and the text it started from.
+    priv browse: i64 = 0
+    priv draft: Option<str> = .None
+    priv shown: Vec<u32> = []
+    priv shown_ans: Option<Span> = .None
+    priv shown_info: str = ""
+    priv shown_error: bool = false
+    priv spoken: str = ""
+    /// Solved with the button: read the result out.
+    pub announce: bool = false
+}
+
+@derive(Copy)
+pub struct Ui {
+    pub win: u64
+    pub content: u64
+    pub display_box: u64
+    pub display: u64
+    pub view: u64
+    pub buf: u64
+    pub tag: u64
+    pub info: u64
+    pub history: u64
+    pub scroll: u64
+    pub buttons: u64
+    pub panels: u64
+    pub menu: u64
+    pub undo: u64
+    pub redo: u64
+    pub back: u64
+    pub backspace: u64
+    pub act_undo: u64
+    pub act_redo: u64
+    pub act_mode: u64
+    pub act_style: u64
+    pub act_copy: u64
+    pub act_clear: u64
+    pub act_script: u64
+    /// Room for two text iterators.
+    pub it: u64
+}
+
+pub struct Row {
+    entry: Entry
+    label: u64
+}
+
+/// What is left to do once the state is back in its box, because it makes GTK call back.
+@derive(Copy, Eq)
+pub enum Then { Nothing, Close }
+
+priv const ITER: u64 = 80
+
+pub bundle Desk = { Gtk, Mpc, Intl }
+
+/// Run `f` on the window behind `id`, then bring the widgets up to date.
+@inline
+priv fn with_window(id: u64, f: |mut Win| -> Then) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if std.hot.try_box_take<Win>(id) is .Some(w) {
+        pull(mut w)
+        let then = f(mut w)
+        settle(mut w)
+        let win = w.ui.win
+        std.hot.box_put(id, move w)
+        if then == Then.Close { Gtk.win_close(win) }
+    }
+}
+
+// ---- making it -----------------------------------------------------------------------------
+
+/// A new window with the saved settings; not shown yet.
+pub fn open_window(app_id: u64, app: App) -> u64 needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let b = Builder.new(markup_window())
+    let win = b.get("root")
+    Gtk.win_set_app(win, app.gtk)
+    let view = b.get("source_view")
+    let buf = Gtk.text_buffer(view)
+    let tag = Gtk.tag_new(c"answer")
+    // 700 is bold.
+    set_int(tag, c"weight", 700)
+    let _ = Gtk.tag_add(Gtk.buf_tags(buf), tag)
+    Gtk.buf_undo(buf, 0)
+    let e = Engine.new()
+    e.load_functions(read_data("custom-functions"))
+    e.load_variables(read_data("registers"))
+    let pad = Pad.new(move e)
+    pad.f = locale_format()
+    let ui = Ui {
+        win, view, buf, tag,
+        content: b.get("content"), display_box: b.get("display_box"), display: b.get("display"),
+        info: b.get("info_view"), history: b.get("listbox"), scroll: b.get("scrolled_window"),
+        buttons: b.get("buttons"), panels: b.get("panels"), menu: b.get("menu_button"),
+        undo: b.get("undo_button"), redo: b.get("redo_button"), back: b.get("back_button"),
+        backspace: b.get("backspace_button"),
+        act_undo: Gtk.action_new(c"undo", 0), act_redo: Gtk.action_new(c"redo", 0),
+        act_mode: string_action(c"mode", "basic"), act_style: string_action(c"number-format", "automatic"),
+        act_copy: Gtk.action_new(c"copy", 0), act_clear: Gtk.action_new(c"clear", 0),
+        act_script: string_action(c"set-number-mode", "normal"),
+        it: Gtk.malloc0(2 * ITER),
+    }
+    let w = Win { id: 0, app: app_id, pad, set: app.set.clone(), ui }
+    w.prog_base = w.set.base
+    w.pad.adopt(w.set)
+    let mode = w.set.mode
+    let id = std.hot.box_new(move w)
+    let w = std.hot.box_take<Win>(id)
+    w.id = id
+    wire(w, b)
+    b.free()
+    let size = w.set.clone()
+    if size.maximized { Gtk.win_maximize(win) }
+    set_mode(mut w, mode, true)
+    Gtk.win_size(win, size.width.to_i32(), size.height.to_i32())
+    settle(mut w)
+    std.hot.box_put(id, move w)
+    let _ = Gtk.grab_focus(view)
+    id
+}
+
+priv fn string_action(name: std.ffi.CStr, state: str) -> u64 needs { Gtk, std.mem.Arena } {
+    let kind = Gtk.variant_type(c"s")
+    let a = Gtk.action_new_state(name, kind, Gtk.variant_str(cs(state)))
+    Gtk.variant_type_free(kind)
+    a
+}
+
+priv fn wire(w: Win, b: Builder) needs { Gtk, std.mem.Arena } {
+    let ui = w.ui
+    let id = w.id
+    let act = Gtk.cb_action().raw()
+    for a in [ui.act_undo, ui.act_redo, ui.act_mode, ui.act_style, ui.act_copy, ui.act_clear] {
+        on(a, c"activate", act, id)
+        Gtk.map_add(ui.win, a)
+        Gtk.unref(a)
+    }
+    // A stateful action with a handler changes state only when the handler says so.
+    for name in ["paste", "back", "preferences", "close"] {
+        let a = Gtk.action_new(cs(name), 0)
+        on(a, c"activate", act, id)
+        Gtk.map_add(ui.win, a)
+        Gtk.unref(a)
+    }
+    let cal = Gtk.group_new()
+    on(ui.act_script, c"activate", act, id)
+    Gtk.map_add(cal, ui.act_script)
+    Gtk.unref(ui.act_script)
+    for row in CAL_ACTIONS {
+        let kind: u64 = if row.kind == "" { 0 } else { Gtk.variant_type(cs(row.kind)) }
+        let a = Gtk.action_new(cs(row.name), kind)
+        if kind != 0 { Gtk.variant_type_free(kind) }
+        on(a, c"activate", act, id)
+        Gtk.map_add(cal, a)
+        Gtk.unref(a)
+    }
+    Gtk.insert_group(ui.win, c"cal", cal)
+    Gtk.unref(cal)
+
+    on(b.get("event_controller"), c"key-pressed", Gtk.cb_key().raw(), id)
+    on(b.get("scroll_cb"), c"scroll", Gtk.cb_scroll().raw(), b.get("display_scrolled"))
+    on(ui.backspace, c"clicked", Gtk.cb_backspace().raw(), id)
+    on(ui.buf, c"end-user-action", Gtk.cb_edited().raw(), id)
+    on(ui.view, c"paste-clipboard", Gtk.cb_paste().raw(), id)
+    on_after(ui.view, c"move-cursor", Gtk.cb_cursor().raw(), id)
+    let keys = Gtk.key_controller()
+    on(keys, c"key-pressed", Gtk.cb_window_key().raw(), id)
+    on(keys, c"key-released", Gtk.cb_window_key_up().raw(), id)
+    Gtk.add_controller(ui.win, keys)
+    on(ui.win, c"close-request", Gtk.cb_close().raw(), id)
+    on(ui.win, c"destroy", Gtk.cb_destroy().raw(), id)
+    Gtk.direction(ui.view, 1)
+}
+
+/// Separators as the locale has them; a space when it has none.
+priv fn locale_format() -> Format needs { Gtk } {
+    // RADIXCHAR and THOUSEP.
+    let radix = Gtk.langinfo(0x10000).to_str() ?? "."
+    let mark = Gtk.langinfo(0x10001).to_str() ?? " "
+    Format { radix: if radix == "" { "." } else { radix }, separator: if mark == "" { " " } else { mark } }
+}
+
+// ---- between the buffer and the model ------------------------------------------------------
+
+priv fn offset_of(ui: Ui, mark: u64) -> u64 needs { Gtk } {
+    Gtk.buf_iter_mark(ui.buf, ui.it, mark)
+    Gtk.iter_offset(ui.it).to_u64()
+}
+
+/// Learn where the user put the cursor.
+priv fn pull(mut w: Win) needs { Gtk } {
+    let n = w.pad.text.len()
+    let c = offset_of(w.ui, Gtk.buf_insert_mark(w.ui.buf))
+    let a = offset_of(w.ui, Gtk.buf_bound_mark(w.ui.buf))
+    w.pad.cursor = if c < n { c } else { n }
+    w.pad.anchor = if a < n { a } else { n }
+}
+
+priv fn buffer_text(ui: Ui, buf: u64) -> str needs { Gtk } {
+    Gtk.buf_bounds(buf, ui.it, ui.it + ITER)
+    let p = Gtk.buf_get(buf, ui.it, ui.it + ITER, 1)
+    take_text(p)
+}
+
+/// The user typed or deleted in the text view itself: replay it on the model.
+@c_fn("calc_on_edited")
+pub fn on_edited(buf: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            let new = chars_of(buffer_text(w.ui, buf))
+            let old = w.pad.text.len()
+            if !same(new, w.pad.text) {
+                let at = offset_of(w.ui, Gtk.buf_insert_mark(buf))
+                // Whatever follows the cursor was there before.
+                let tail: u64 = 0
+                while tail < new.len() - at && tail < old && new[new.len() - 1 - tail] == w.pad.text[old - 1 - tail] { tail += 1 }
+                let head: u64 = 0
+                while head < new.len() - tail && head < old - tail && new[head] == w.pad.text[head] { head += 1 }
+                w.shown = new.clone()
+                w.shown_ans = .None
+                w.pad.edit(head, old - tail, str_of(new[head..new.len() - tail]))
+                settle(mut w)
+            }
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+priv fn same(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Bring every widget in line with the model.
+pub fn settle(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let ui = w.ui
+    if w.pad.done.len() > 0 {
+        let done = w.pad.done
+        w.pad.done = []
+        for e in move done { add_row(mut w, move e) }
+    }
+    let changed = !same(w.shown, w.pad.text)
+    if changed {
+        let old = w.shown.len()
+        let new = w.pad.text.len()
+        let head: u64 = 0
+        while head < old && head < new && w.shown[head] == w.pad.text[head] { head += 1 }
+        let tail: u64 = 0
+        while tail < old - head && tail < new - head && w.shown[old - 1 - tail] == w.pad.text[new - 1 - tail] { tail += 1 }
+        Gtk.buf_iter(ui.buf, ui.it, head.to_i32())
+        if head < old - tail {
+            Gtk.buf_iter(ui.buf, ui.it + ITER, (old - tail).to_i32())
+            Gtk.buf_delete(ui.buf, ui.it, ui.it + ITER)
+        }
+        if head < new - tail { Gtk.buf_insert(ui.buf, ui.it, cs(str_of(w.pad.text[head..new - tail])), -1) }
+        w.shown = w.pad.text.clone()
+    }
+    if changed || w.shown_ans != w.pad.ans_at {
+        Gtk.buf_bounds(ui.buf, ui.it, ui.it + ITER)
+        Gtk.buf_untag(ui.buf, ui.tag, ui.it, ui.it + ITER)
+        if w.pad.ans_at is .Some(a) {
+            Gtk.buf_iter(ui.buf, ui.it, a.from.to_i32())
+            Gtk.buf_iter(ui.buf, ui.it + ITER, a.to.to_i32())
+            Gtk.buf_tag(ui.buf, ui.tag, ui.it, ui.it + ITER)
+        }
+        w.shown_ans = w.pad.ans_at
+    }
+    if offset_of(ui, Gtk.buf_insert_mark(ui.buf)) != w.pad.cursor || offset_of(ui, Gtk.buf_bound_mark(ui.buf)) != w.pad.anchor {
+        Gtk.buf_iter(ui.buf, ui.it, w.pad.cursor.to_i32())
+        Gtk.buf_iter(ui.buf, ui.it + ITER, w.pad.anchor.to_i32())
+        Gtk.buf_select(ui.buf, ui.it, ui.it + ITER)
+    }
+    if changed {
+        Gtk.text_scroll_to(ui.view, Gtk.buf_insert_mark(ui.buf))
+        if w.draft is .None { w.browse = w.rows.len().to_i64() }
+        if w.announce { Gtk.announce(ui.buttons, cs(w.pad.display()), 1) }
+    }
+    w.announce = false
+    Gtk.action_enable(ui.act_undo, flag(w.pad.can_undo()))
+    Gtk.action_enable(ui.act_redo, flag(w.pad.can_redo()))
+    let script = match w.pad.mode {
+        .Normal => "normal"
+        .Super => "superscript"
+        .Sub => "subscript"
+    }
+    Gtk.action_set_state(ui.act_script, Gtk.variant_str(cs(script)))
+    let base = if w.mode == Mode.Programming { show_bits(mut w) } else { "" }
+    show_status(mut w, base)
+    if w.pad.e.vars_changed || w.pad.e.funcs_changed {
+        write_data("registers", w.pad.e.save_variables())
+        write_data("custom-functions", w.pad.e.save_functions())
+        w.pad.e.vars_changed = false
+        w.pad.e.funcs_changed = false
+        tell_others(w)
+    }
+}
+
+priv fn show_status(mut w: Win, base: str) needs { Gtk, std.mem.Arena } {
+    let error = w.pad.status != ""
+    let text = if error { w.pad.status.clone() } else { base.clone() }
+    if text != w.shown_info {
+        Gtk.buf_set(Gtk.text_buffer(w.ui.info), cs(text), -1)
+        if error { Gtk.announce(w.ui.display, cs(text), 1) }
+        w.shown_info = text
+    }
+    if error != w.shown_error {
+        if error { Gtk.add_class(w.ui.display, c"error") } else { Gtk.drop_class(w.ui.display, c"error") }
+        w.shown_error = error
+    }
+}
+
+// ---- history -------------------------------------------------------------------------------
+
+priv fn answer_text(mut w: Win, e: Entry) -> str needs { Mpc } {
+    let mark = w.pad.e.m.mark()
+    let x = w.pad.e.m.load(e.answer)
+    let base = w.pad.f.show_base
+    w.pad.f.show_base = e.base
+    let s = w.pad.f.text(mut w.pad.e.m, x)
+    w.pad.f.show_base = base
+    w.pad.e.m.release(mark)
+    s
+}
+
+priv fn add_row(mut w: Win, move e: Entry) needs { Gtk, Mpc, std.mem.Arena } {
+    if w.last == e.equation { return }
+    w.last = e.equation.clone()
+    let b = Builder.new(markup_history_entry())
+    let equation = b.get("equation_label")
+    let answer = b.get("answer_label")
+    for x in [b.get("grid"), equation, answer] { Gtk.direction(x, 1) }
+    Gtk.label_set(equation, cs(e.equation))
+    Gtk.tooltip(equation, cs("\u{200E}${e.equation}"))
+    let s = answer_text(mut w, e)
+    Gtk.label_set(answer, cs(s))
+    Gtk.tooltip(answer, cs("\u{200E}$s"))
+    on(b.get("equation_clicked_cb"), c"pressed", Gtk.cb_history().raw(), w.id)
+    on(b.get("answer_clicked_cb"), c"pressed", Gtk.cb_history().raw(), w.id)
+    Gtk.list_append(w.ui.history, b.get("root"))
+    b.free()
+    w.rows.push(Row { entry: e, label: answer })
+    w.browse = w.rows.len().to_i64()
+    w.draft = .None
+    // Past the end on purpose: the new row has no height yet, and GTK clamps this once it does.
+    let v = Gtk.scrolled_v(w.ui.scroll)
+    Gtk.adj_set_page(v, 0.0)
+    Gtk.adj_set(v, Gtk.adj_upper(v))
+}
+
+/// Write the answers again after a change of format.
+pub fn redo_rows(mut w: Win) needs { Gtk, Mpc, std.mem.Arena } {
+    for i in 0..w.rows.len() {
+        let e = Entry { equation: "", answer: w.rows[i].entry.answer.clone(), base: w.rows[i].entry.base }
+        let s = answer_text(mut w, e)
+        Gtk.label_set(w.rows[i].label, cs(s))
+        Gtk.tooltip(w.rows[i].label, cs("\u{200E}$s"))
+    }
+}
+
+priv fn clear_rows(mut w: Win) needs { Gtk } {
+    Gtk.list_clear(w.ui.history)
+    w.rows = []
+    w.browse = 0
+}
+
+/// A click on an answer inserts it; on an equation, brings it back.
+@c_fn("calc_on_history")
+pub fn on_history(gesture: u64, n: i32, x: f64, y: f64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        let label = Gtk.controller_widget(gesture)
+        let s = Gtk.label_get(label).to_str() ?? ""
+        with_window(id, { w =>
+            let answer = false
+            for r in w.rows { if r.label == label { answer = true } }
+            if answer { w.pad.insert(s) } else { w.pad.set_text(s) }
+            Then.Nothing
+        })
+    }
+}
+
+/// Alt with the left or right arrow walks through past equations.
+priv fn walk_history(mut w: Win, by: i64) needs { Gtk } {
+    let to = w.browse + by
+    if to >= 0 && to < w.rows.len().to_i64() {
+        if w.draft is .None { w.draft = .Some(w.pad.display()) }
+        w.browse = to
+        w.pad.set_text(w.rows[to.to_u64()].entry.equation.clone())
+    } else if by > 0 && w.draft is .Some(s) {
+        w.pad.set_text(s)
+        w.draft = .None
+        w.browse = w.rows.len().to_i64()
+    } else {
+        Gtk.error_bell(w.ui.view)
+    }
+}
+
+// ---- actions -------------------------------------------------------------------------------
+
+priv struct CalAction {
+    name: str
+    kind: str
+}
+
+priv const CAL_ACTIONS: [CalAction; 29] = [
+    CalAction { name: "insert-general", kind: "s" },
+    CalAction { name: "insert-digit", kind: "i" },
+    CalAction { name: "insert-brackets", kind: "(ss)" },
+    CalAction { name: "insert-alpha", kind: "s" },
+    CalAction { name: "insert-function", kind: "s" },
+    CalAction { name: "insert-symbol-before", kind: "s" },
+    CalAction { name: "insert-symbol-after", kind: "s" },
+    CalAction { name: "insert-exponent", kind: "s" },
+    CalAction { name: "insert-numeric-point", kind: "" },
+    CalAction { name: "subtract", kind: "" },
+    CalAction { name: "square", kind: "" },
+    CalAction { name: "nth-root", kind: "" },
+    CalAction { name: "logarithm", kind: "" },
+    CalAction { name: "undo", kind: "" },
+    CalAction { name: "clear", kind: "" },
+    CalAction { name: "solve", kind: "" },
+    CalAction { name: "factorize", kind: "" },
+    CalAction { name: "set-angle-units", kind: "" },
+    CalAction { name: "launch-finc-dialog", kind: "s" },
+    CalAction { name: "currency-conversion", kind: "" },
+    CalAction { name: "set-base", kind: "s" },
+    CalAction { name: "set-word-size", kind: "s" },
+    CalAction { name: "toggle-bit", kind: "i" },
+    CalAction { name: "insert-character", kind: "" },
+    CalAction { name: "insert-dms", kind: "" },
+    CalAction { name: "change-sign", kind: "" },
+    CalAction { name: "rate-details", kind: "" },
+    CalAction { name: "swap-units", kind: "" },
+    CalAction { name: "backspace", kind: "" },
+]
+
+/// Every action of the window and of its buttons.
+@c_fn("calc_on_action")
+pub fn on_action(action: u64, param: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        let name = Gtk.action_name(action).to_str() ?? ""
+        // `cal.clear` empties the display and `win.clear` the history.
+        with_window(id, { w => act(mut w, if action == w.ui.act_clear { "clear-history" } else { name.clone() }, param) })
+    }
+}
+
+priv fn string_of(v: u64) -> str needs { Gtk } { Gtk.variant_get_str(v, 0).to_str() ?? "" }
+
+/// A string out of a tuple.
+priv fn string_at(v: u64, i: u64) -> str needs { Gtk } {
+    let c = Gtk.variant_child(v, i)
+    let s = string_of(c)
+    Gtk.variant_unref(c)
+    s
+}
+
+priv fn act(mut w: Win, name: str, v: u64) -> Then needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if w.mode == Mode.Conversion && convert_act(mut w, name, v) { return .Nothing }
+    match name {
+        "insert-general" => w.pad.insert(string_of(v))
+        "insert-digit" => w.pad.digit(Gtk.variant_get_i32(v).to_u64())
+        "insert-brackets" => w.pad.brackets(string_at(v, 0), string_at(v, 1))
+        "insert-alpha" => w.pad.name(string_of(v))
+        "insert-function" => w.pad.function(string_of(v), false)
+        "insert-symbol-before" => w.pad.symbol(string_of(v), false)
+        "insert-symbol-after" => w.pad.symbol(string_of(v), true)
+        "insert-exponent" => w.pad.exponent(string_of(v))
+        "insert-numeric-point" => w.pad.point()
+        "subtract" => w.pad.minus()
+        "square" => w.pad.square()
+        "nth-root" => w.pad.nth_root()
+        "logarithm" => w.pad.logarithm()
+        "undo" => if w.mode != Mode.Conversion { w.pad.undo() }
+        "redo" => if w.mode != Mode.Conversion { w.pad.redo() }
+        "clear" => w.pad.clear()
+        "clear-history" => clear_rows(mut w)
+        "solve" => {
+            w.announce = true
+            w.pad.solve()
+        }
+        "factorize" => w.pad.factorize()
+        "set-number-mode" => {
+            let want: Script = if string_of(v) == "superscript" { .Super } else { .Sub }
+            if w.pad.mode == want {
+                w.pad.set_mode(.Normal)
+            } else {
+                w.pad.set_mode(want)
+                if !w.pad.has_selection() { w.pad.trim_before() }
+            }
+        }
+        "set-angle-units" => {
+            w.set.angle = angle_at((angle_index(w.set.angle) + 2) % 3)
+            settings_changed(mut w)
+        }
+        "set-base" => set_base(mut w, std.text.parse_u64(string_of(v)) ?? 10)
+        "set-word-size" => {
+            w.set.word = std.text.parse_u64(string_of(v)) ?? 64
+            settings_changed(mut w)
+        }
+        "toggle-bit" => w.pad.toggle_bit(Gtk.variant_get_i32(v).to_u64())
+        "insert-character" => ask_character(w)
+        "launch-finc-dialog" => ask_financial(w, string_of(v))
+        "currency-conversion" => {
+            set_mode(mut w, .Conversion, false)
+            set_category(mut w, "currency")
+            Gtk.show(w.ui.back, 1)
+        }
+        "mode" => {
+            Gtk.menu_popdown(w.ui.menu)
+            let _ = Gtk.grab_focus(w.ui.view)
+            if mode_named(string_of(v)) is .Some(m) { set_mode(mut w, m, false) }
+        }
+        "number-format" => if style_named(string_of(v)) is .Some(s) {
+            w.set.style = s
+            settings_changed(mut w)
+        }
+        "copy" => copy(w)
+        "paste" => paste(w.id)
+        "back" => set_mode(mut w, .Financial, false)
+        "preferences" => open_preferences(mut w)
+        "close" => return .Close
+        _ => {}
+    }
+    .Nothing
+}
+
+pub fn set_base(mut w: Win, base: u64) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    w.prog_base = base.to_i64()
+    if w.mode == Mode.Programming {
+        w.pad.set_base(w.prog_base)
+        redo_rows(mut w)
+    }
+}
+
+/// Apply this window's settings to its display, and pass them on.
+pub fn settings_changed(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    apply_settings(mut w)
+    if std.hot.try_box_take<App>(w.app) is .Some(a) {
+        a.set = Settings {
+            mode: a.set.mode, base: a.set.base, category: a.set.category.clone(), sources: a.set.sources.clone(),
+            targets: a.set.targets.clone(), width: a.set.width, height: a.set.height, maximized: a.set.maximized,
+            ..w.set.clone()
+        }
+        write_settings(a.set)
+        std.hot.box_put(w.app, move a)
+    }
+    tell_others(w)
+}
+
+pub fn apply_settings(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    w.pad.adopt(w.set)
+    Gtk.action_set_state(w.ui.act_style, Gtk.variant_str(cs(style_name(w.set.style))))
+    redo_rows(mut w)
+    label_units(w)
+    show_preferences(w)
+    refresh_converter(mut w)
+}
+
+/// Have the other windows read the settings and the saved names again when they are idle.
+priv fn tell_others(w: Win) needs { Gtk } {
+    if std.hot.try_box_take<App>(w.app) is .Some(a) {
+        for id in a.windows { if id != w.id { let _ = Gtk.idle_add(Gtk.cb_refresh().raw(), id) } }
+        std.hot.box_put(w.app, move a)
+    }
+}
+
+@c_fn("calc_on_refresh")
+pub fn on_refresh(id: u64) -> i32 {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            pull(mut w)
+            if std.hot.try_box_take<App>(w.app) is .Some(a) {
+                w.set = a.set.clone()
+                std.hot.box_put(w.app, move a)
+            }
+            w.pad.e.forget()
+            w.pad.e.load_functions(read_data("custom-functions"))
+            w.pad.e.load_variables(read_data("registers"))
+            apply_settings(mut w)
+            settle(mut w)
+            std.hot.box_put(id, move w)
+        }
+        0
+    }
+}
+
+priv fn copy(w: Win) needs { Gtk, std.mem.Arena } {
+    let s = w.pad.display()
+    if w.pad.has_selection() {
+        let (a, b) = if w.pad.cursor < w.pad.anchor { (w.pad.cursor, w.pad.anchor) } else { (w.pad.anchor, w.pad.cursor) }
+        s = str_of(w.pad.text[a..b])
+    }
+    Gtk.clip_set(Gtk.clipboard(Gtk.display()), cs(s.replace(w.pad.f.separator, "")))
+}
+
+priv fn paste(id: u64) needs { Gtk } {
+    Gtk.clip_read(Gtk.clipboard(Gtk.display()), 0, Gtk.cb_pasted().raw(), id)
+}
+
+@c_fn("calc_on_paste")
+pub fn on_paste(view: u64, id: u64) {
+    provide { Gtk } {
+        // GTK's own paste would keep line breaks.
+        Gtk.stop_emission(view, c"paste-clipboard")
+        paste(id)
+    }
+}
+
+@c_fn("calc_on_pasted")
+pub fn on_pasted(clipboard: u64, result: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        let s = take_text(Gtk.clip_read_finish(clipboard, result, 0)).replace("\n", " ")
+        if s == "" { return }
+        with_window(id, { w =>
+            if w.mode == Mode.Conversion { convert_type(mut w, s, true) } else { w.pad.insert(s) }
+            Then.Nothing
+        })
+    }
+}
+
+@c_fn("calc_on_backspace")
+pub fn on_backspace(button: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            w.pad.backspace()
+            Then.Nothing
+        })
+    }
+}
+
+// ---- modes ---------------------------------------------------------------------------------
+
+pub fn set_mode(mut w: Win, mode: Mode, first: bool) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    if w.mode == mode && !first { return }
+    let ui = w.ui
+    w.mode = mode
+    let base: i64 = if mode == Mode.Programming { w.prog_base } else { 10 }
+    if w.pad.f.base != base {
+        w.pad.set_base(base)
+        redo_rows(mut w)
+    }
+    if mode != Mode.Keyboard { show_panel(mut w) }
+    let label = match mode {
+        .Basic => "Basic"
+        .Advanced => "Advanced"
+        .Financial => "Financial"
+        .Programming => "Programming"
+        .Keyboard => "Keyboard"
+        .Conversion => "Conversion"
+    }
+    Gtk.menu_label(ui.menu, cs(intl(label)))
+    Gtk.action_set_state(ui.act_mode, Gtk.variant_str(cs(mode_name(mode))))
+    let narrow = mode == Mode.Basic || mode == Mode.Conversion
+    // 2 is ADW_LENGTH_UNIT_SP.
+    let width = Gtk.sp_to_px(2, if narrow { 360.0 } else { 700.0 }, 0)
+    if !first { set_int(ui.win, c"default-width", width.to_i64()) }
+    if mode == Mode.Programming { Gtk.add_class(ui.display_box, c"programming") } else { Gtk.drop_class(ui.display_box, c"programming") }
+    let osk = mode == Mode.Keyboard
+    // No emoji, no spelling, and no on-screen keyboard unless asked for.
+    Gtk.text_hints(ui.view, if osk { 0x402 } else { 0x482 })
+    Gtk.text_right(ui.view, if osk { 14 } else { 0 })
+    Gtk.show(ui.backspace, flag(!osk))
+    Gtk.show(ui.buttons, flag(!osk))
+    let converting = mode == Mode.Conversion
+    show_converter(mut w, converting)
+    for x in [ui.display_box, ui.undo, ui.redo] { Gtk.show(x, flag(!converting)) }
+    Gtk.action_enable(ui.act_copy, flag(!converting))
+    Gtk.action_enable(ui.act_clear, flag(!converting))
+    Gtk.show(ui.back, 0)
+}
+
+// ---- keyboard ------------------------------------------------------------------------------
+
+priv const SHIFT: u32 = 1
+priv const CTRL: u32 = 4
+priv const ALT: u32 = 8
+
+/// Keypad keys as digits even with Num Lock off; `0` for any other key.
+pub fn keypad_digit(key: u32) -> u32 {
+    match key {
+        0xFF9E => '0'
+        0xFF9C => '1'
+        0xFF99 => '2'
+        0xFF9B => '3'
+        0xFF96 => '4'
+        0xFF9D => '5'
+        0xFF98 => '6'
+        0xFF95 => '7'
+        0xFF97 => '8'
+        0xFF9A => '9'
+        0xFF9F => '.'
+        _ => 0
+    }
+}
+
+/// `.` and `,`, on the keypad too, all mean the locale's decimal point.
+pub fn is_point_key(key: u32) -> bool {
+    key == 0xFFAE || key == 0xFFAC || key == '.' || key == 0xABD || key == ','
+}
+
+@c_fn("calc_on_key")
+pub fn on_key(controller: u64, key: u32, code: u32, state: u32, id: u64) -> i32 {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        let used = false
+        with_window(id, { w =>
+            used = press(mut w, key, state & (CTRL | ALT))
+            Then.Nothing
+        })
+        flag(used)
+    }
+}
+
+/// A key in the display. `false` leaves it to GTK.
+priv fn press(mut w: Win, pressed: u32, held: u32) -> bool needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let key = pressed
+    if (key == 0xFF1B && held == 0) || (key == 0xFFFF && held & CTRL != 0) {
+        w.pad.clear()
+        return true
+    }
+    let digit = keypad_digit(key)
+    if digit != 0 { key = digit }
+    // `=` solves, unless it is part of a definition being typed.
+    if (key == '=' || key == 0xFFBD) && !w.pad.wants_equals() { key = 0xFF8D }
+    if key == 0xFF0D || key == 0xFF8D {
+        w.pad.solve()
+        return true
+    }
+    if is_point_key(key) {
+        w.pad.point()
+        return true
+    }
+    if held == 0 {
+        let c = Gtk.key_to_char(key)
+        let s = match c {
+            '*' => "×"
+            '>' => ">"
+            '<' => "<"
+            '/' => "÷"
+            '\'' => "′"
+            '"' => "″"
+            _ => ""
+        }
+        if s != "" {
+            w.pad.insert(s)
+            return true
+        }
+        if c == '-' {
+            w.pad.minus()
+            return true
+        }
+        let d = digit_of(c)
+        if w.pad.f.base == 16 && d >= 10 && d < 16 {
+            w.pad.digit(d.to_u64())
+            return true
+        }
+    }
+    if held == CTRL {
+        if key == 'e' {
+            w.pad.exponent("×10")
+            return true
+        }
+        if key == 'f' {
+            w.pad.factorize()
+            return true
+        }
+        let s = match key {
+            '[' => "⌈"
+            ']' => "⌉"
+            'i' => "⁻¹"
+            'p' => "π"
+            't' => "τ"
+            'r' => "√"
+            'o' => if w.mode == Mode.Programming { "" } else { "°" }
+            'u' => "µ"
+            '-' => "⁻"
+            '\'' => "°"
+            _ => ""
+        }
+        if s != "" {
+            w.pad.insert(s)
+            return true
+        }
+    }
+    if held == ALT {
+        if key == 0xFF51 || key == 0xFF53 {
+            walk_history(mut w, if key == 0xFF51 { -1 } else { 1 })
+            return true
+        }
+        if key == '[' || key == ']' {
+            w.pad.insert(if key == '[' { "⌊" } else { "⌋" })
+            return true
+        }
+    }
+    let d: u32 = if key >= 0xFFB0 && key <= 0xFFB9 { key - 0xFFB0 } else if key >= '0' && key <= '9' { key - '0' } else { 10 }
+    if d < 10 {
+        let was = w.pad.mode
+        if held == CTRL || was == Script.Super {
+            if !w.pad.has_selection() { w.pad.trim_before() }
+            w.pad.insert(superscript(d.to_i64()))
+            return true
+        }
+        if held == ALT || was == Script.Sub {
+            if !w.pad.has_selection() { w.pad.trim_before() }
+            w.pad.insert(std.text.from_scalar(0x2080 + d))
+            return true
+        }
+        // Known only when Num Lock is off: GTK would move the cursor instead.
+        if digit != 0 && held == 0 {
+            w.pad.digit(d.to_u64())
+            return true
+        }
+    }
+    false
+}
+
+@c_fn("calc_on_window_key")
+pub fn on_window_key(controller: u64, key: u32, code: u32, state: u32, id: u64) -> i32 {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        let used = false
+        with_window(id, { w =>
+            if key == 0xFFE1 || key == 0xFFE2 { set_inverse(mut w, true) }
+            if w.mode == Mode.Programming && state & CTRL != 0 {
+                let base: u64 = match key {
+                    'b' => 2
+                    'o' => 8
+                    'd' => 10
+                    'h' => 16
+                    _ => 0
+                }
+                if base != 0 {
+                    set_base(mut w, base)
+                    used = true
+                }
+            }
+            Then.Nothing
+        })
+        flag(used)
+    }
+}
+
+@c_fn("calc_on_window_key_up")
+pub fn on_window_key_up(controller: u64, key: u32, code: u32, state: u32, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        if key == 0xFFE1 || key == 0xFFE2 {
+            with_window(id, { w =>
+                set_inverse(mut w, false)
+                Then.Nothing
+            })
+        }
+    }
+}
+
+/// The wheel moves the one-line display sideways.
+@c_fn("calc_on_scroll")
+pub fn on_scroll(controller: u64, dx: f64, dy: f64, scrolled: u64) -> i32 {
+    provide { Gtk } {
+        if dy == 0.0 || dx != 0.0 { return 0 }
+        let h = Gtk.scrolled_h(scrolled)
+        Gtk.adj_set(h, Gtk.adj_value(h) + dy * Gtk.adj_step(h))
+        1
+    }
+}
+
+/// Keep the margin in sight when the cursor reaches an end.
+@c_fn("calc_on_cursor")
+pub fn on_cursor(view: u64, step: u32, count: i32, extend: i32, id: u64) {
+    provide { Gtk } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            let ui = w.ui
+            let osk = w.mode == Mode.Keyboard
+            std.hot.box_put(id, move w)
+            let width = Gtk.width_of(view).to_f64()
+            if width <= 0.0 { return }
+            let margin = if count > 0 && !osk { 0.0 } else { 14.0 }
+            let within = margin / width
+            Gtk.buf_iter_mark(ui.buf, ui.it, Gtk.buf_insert_mark(ui.buf))
+            let _ = Gtk.text_scroll_iter(view, ui.it, if within > 0.49 { 0.49 } else { within }, 0, 0.0, 0.0)
+        }
+    }
+}
+
+// ---- closing -------------------------------------------------------------------------------
+
+/// Leave this window's state in the settings, for the next one opened.
+pub fn remember_window(w: Win) needs { Gtk } {
+    if std.hot.try_box_take<App>(w.app) is .Some(a) {
+        a.set.mode = w.mode
+        a.set.base = w.prog_base
+        a.set.category = w.set.category.clone()
+        a.set.sources = w.set.sources.clone()
+        a.set.targets = w.set.targets.clone()
+        a.set.maximized = Gtk.win_is_maximized(w.ui.win) != 0
+        let width: i32 = 0
+        let height: i32 = 0
+        Gtk.win_get_size(w.ui.win, mut width, mut height)
+        if width > 0 { a.set.width = width.to_i64() }
+        if height > 0 { a.set.height = height.to_i64() }
+        write_settings(a.set)
+        std.hot.box_put(w.app, move a)
+    }
+}
+
+@c_fn("calc_on_close")
+pub fn on_close(win: u64, id: u64) -> i32 {
+    provide { Gtk } {
+        remember_id(id)
+        0
+    }
+}
+
+pub fn remember_id(id: u64) needs { Gtk } {
+    if std.hot.try_box_take<Win>(id) is .Some(w) {
+        remember_window(w)
+        std.hot.box_put(id, move w)
+    }
+}
+
+@c_fn("calc_on_destroy")
+pub fn on_destroy(win: u64, id: u64) {
+    provide { Gtk, Mpc } {
+        if std.hot.try_box_into_inner<Win>(id) is .Some(w) {
+            if std.hot.try_box_take<App>(w.app) is .Some(a) {
+                a.windows.retain({ x => x != id })
+                std.hot.box_put(w.app, move a)
+            }
+            w.pad.e.close()
+            Gtk.free(w.ui.it)
+        }
+    }
+}

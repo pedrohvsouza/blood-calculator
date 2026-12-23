@@ -194,3 +194,34 @@ test "when equals is typed rather than pressed" {
         if s != "(1+2)" { assert !p.wants_equals() }
     }
 }
+
+test "settings, variables and functions survive a round trip" {
+    provide { Mpc, Intl } {
+        let s = Settings { places: 4, word: 16, style: .Engineering, angle: .Gradians, mode: .Programming, grouped: true }
+        s.sources = ["degree", "meter"]
+        let t = Settings.parse(s.text())
+        assert t.text() == s.text()
+        assert t.sources.len() == 2
+        assert Settings.parse("accuracy=900\nword-size=7\nnonsense\n=\nbase=x").text() == Settings {}.text()
+        let e = Engine.new()
+        let m = e.m.mark()
+        e.set_variable("a", e.m.fraction(1, 8))
+        e.set_variable("big", e.m.pow_int(e.m.int(-3), 41))
+        e.set_variable("z", e.m.gauss(-2, 5))
+        e.load_functions("half(x)=x÷2@Half of it\nbroken\n")
+        let g = Engine.new()
+        let saved = e.save_variables()
+        g.load_variables(saved)
+        assert g.save_variables() == saved
+        assert g.vars.len() == 3
+        g.load_functions(e.save_functions())
+        let p = Parse.new("half(a)×16+z", 10, 64, .Degrees)
+        let x = p.run(mut g)
+        assert x is .Some(_)
+        let f = Format {}
+        if x is .Some(v) { assert f.text(mut g.m, v) == "−1+5i" }
+        e.m.release(m)
+        e.close()
+        g.close()
+    }
+}

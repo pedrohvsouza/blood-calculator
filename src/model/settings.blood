@@ -1,0 +1,198 @@
+namespace calc
+
+@derive(Copy, Eq)
+pub enum Mode { Basic, Advanced, Financial, Programming, Keyboard, Conversion }
+
+pub const MODES: [str; 6] = ["basic", "advanced", "financial", "programming", "keyboard", "conversion"]
+pub const STYLES: [str; 4] = ["automatic", "fixed", "scientific", "engineering"]
+priv const ANGLES: [str; 3] = ["radians", "degrees", "gradians"]
+
+/// What outlives a run, with GNOME Calculator's defaults.
+pub struct Settings {
+    pub places: u64 = 9
+    pub word: u64 = 64
+    pub base: i64 = 10
+    pub grouped: bool = false
+    pub zeroes: bool = false
+    pub style: Style = .Automatic
+    pub angle: Angle = .Degrees
+    pub mode: Mode = .Basic
+    pub category: str = "angle"
+    /// The last unit used in each category, by name.
+    pub sources: Vec<str> = ["degree"]
+    pub targets: Vec<str> = ["radian"]
+    pub width: i64 = 360
+    pub height: i64 = 616
+    pub maximized: bool = false
+}
+
+pub fn mode_named(s: str) -> Option<Mode> {
+    let all: [Mode; 6] = [.Basic, .Advanced, .Financial, .Programming, .Keyboard, .Conversion]
+    for i in 0..6 { if MODES[i] == s { return .Some(all[i]) } }
+    .None
+}
+
+pub fn mode_name(m: Mode) -> str {
+    match m {
+        .Basic => "basic"
+        .Advanced => "advanced"
+        .Financial => "financial"
+        .Programming => "programming"
+        .Keyboard => "keyboard"
+        .Conversion => "conversion"
+    }
+}
+
+pub fn style_named(s: str) -> Option<Style> {
+    let all: [Style; 4] = [.Automatic, .Fixed, .Scientific, .Engineering]
+    for i in 0..4 { if STYLES[i] == s { return .Some(all[i]) } }
+    .None
+}
+
+pub fn style_name(s: Style) -> str {
+    match s {
+        .Automatic => "automatic"
+        .Fixed => "fixed"
+        .Scientific => "scientific"
+        .Engineering => "engineering"
+    }
+}
+
+pub fn angle_at(i: u64) -> Angle {
+    match i {
+        0 => .Radians
+        1 => .Degrees
+        _ => .Gradians
+    }
+}
+
+pub fn angle_index(a: Angle) -> u64 {
+    match a {
+        .Radians => 0
+        .Degrees => 1
+        .Gradians => 2
+    }
+}
+
+/// Read `key=value` lines. Anything unknown or out of range is left at its default.
+pub fn Settings.parse(text: str) -> Settings {
+    let s = Settings {}
+    for line in text.lines() {
+        let at = line.find("=") catch { _ => continue }
+        let v = line[at + 1..]
+        let n = std.text.parse_u64(v) ?? 1_000_000
+        match line[0..at] {
+            "accuracy" => if n <= 100 { s.places = n }
+            "word-size" => if n == 8 || n == 16 || n == 32 || n == 64 { s.word = n }
+            "base" => if n == 2 || n == 8 || n == 10 || n == 16 { s.base = n.to_i64() }
+            "show-thousands" => s.grouped = v == "true"
+            "show-zeroes" => s.zeroes = v == "true"
+            "number-format" => if style_named(v) is .Some(k) { s.style = k }
+            "angle-units" => for i in 0..3 { if ANGLES[i] == v { s.angle = angle_at(i) } }
+            "button-mode" => if mode_named(v) is .Some(k) { s.mode = k }
+            "unit-category" => if category_named(v) is .Some(_) { s.category = v.clone() }
+            "source-units" => s.sources = split_names(v.clone())
+            "target-units" => s.targets = split_names(v.clone())
+            "window-width" => if n >= 100 && n < 20_000 { s.width = n.to_i64() }
+            "window-height" => if n >= 100 && n < 20_000 { s.height = n.to_i64() }
+            "window-maximized" => s.maximized = v == "true"
+            _ => {}
+        }
+    }
+    s
+}
+
+priv fn split_names(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in v.split(";") { if unit_named(w) is .Some(_) { out.push(w.clone()) } }
+    out
+}
+
+pub fn Settings.text(s: Settings) -> str {
+    let out = ""
+    out.push("accuracy=${s.places}\nword-size=${s.word}\nbase=${s.base}\n")
+    out.push("show-thousands=${s.grouped}\nshow-zeroes=${s.zeroes}\n")
+    out.push("number-format=${style_name(s.style)}\nangle-units=${ANGLES[angle_index(s.angle)]}\n")
+    out.push("button-mode=${mode_name(s.mode)}\nunit-category=${s.category}\n")
+    out.push("source-units=${std.text.join(s.sources, ";")}\ntarget-units=${std.text.join(s.targets, ";")}\n")
+    out.push("window-width=${s.width}\nwindow-height=${s.height}\nwindow-maximized=${s.maximized}\n")
+    out
+}
+
+/// Make the display follow the settings, the separators coming from the locale.
+pub fn Pad.adopt(mut p: Pad, s: Settings) needs { Mpc, Intl } {
+    let changed = p.f.places != s.places || p.f.grouped != s.grouped || p.f.zeroes != s.zeroes || p.f.style != s.style
+    p.f.places = s.places
+    p.f.grouped = s.grouped
+    p.f.zeroes = s.zeroes
+    p.f.style = s.style
+    p.angle = s.angle
+    if changed { p.reformat() }
+    p.set_word(s.word)
+}
+
+// ---- variables and functions ---------------------------------------------------------------
+
+/// `name=value` lines, as GNOME Calculator writes its registers.
+pub fn Engine.save_variables(mut e: Engine) -> str needs { Mpc } {
+    let f = Format { style: .Scientific, places: 50 }
+    let out = ""
+    for v in e.vars {
+        let mark = e.m.mark()
+        let x = e.m.load(v.value)
+        out.push("${v.name}=${f.text(mut e.m, x)}\n")
+        e.m.release(mark)
+    }
+    out
+}
+
+pub fn Engine.load_variables(mut e: Engine, text: str) needs { Mpc } {
+    for line in text.lines() {
+        let at = line.find("=") catch { _ => continue }
+        let mark = e.m.mark()
+        if number_line(mut e.m, line[at + 1..].trim()) is .Some(x) { e.set_variable(line[0..at].trim(), x) }
+        e.m.release(mark)
+    }
+    e.vars_changed = false
+}
+
+/// `1.5×10⁻³`, with an imaginary part allowed: `1+2i`, `i`.
+priv fn number_line(mut m: Mp, s: str) -> Option<Num> needs { Mpc } {
+    let sum = m.int(0)
+    let rest = s.clone()
+    while rest != "" {
+        // Split before a sign that does not open the text.
+        let cut = rest.len()
+        for sign in ["+", "−"] {
+            let from: u64 = if rest.starts_with(sign) { sign.len() } else { 0 }
+            let k = rest[from..].find(sign) catch { _ => continue }
+            if k + from < cut { cut = k + from }
+        }
+        let part = rest[0..cut].clone()
+        rest = rest[cut..].clone()
+        if part.starts_with("+") { part = part[1..].clone() }
+        let imaginary = part.ends_with("i")
+        if imaginary { part = part[0..part.len() - 1].clone() }
+        if part == "" { part = "1" }
+        if part == "−" { part = "−1" }
+        let at = part.find("×10") ?? part.len()
+        let x = m.parse(part[0..at], 10) ?? return .None
+        if at < part.len() { x = m.mul(x, m.pow_int(m.int(10), super_atoi(part[at + 4..]))) }
+        if imaginary { x = m.mul(x, m.gauss(0, 1)) }
+        sum = m.add(sum, x)
+    }
+    .Some(sum)
+}
+
+pub fn Engine.save_functions(e: Engine) -> str {
+    let out = ""
+    for f in e.funcs { if f.custom { out.push("${f.line()}\n") } }
+    out
+}
+
+pub fn Engine.load_functions(mut e: Engine, text: str) {
+    for line in text.lines() {
+        if Func.parse(line) is .Some(f) { let _ = e.add_function(f) }
+    }
+    e.funcs_changed = false
+}

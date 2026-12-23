@@ -71,6 +71,12 @@ pub fn Engine.new() -> Engine {
     e
 }
 
+/// Drop the user's own functions and variables.
+pub fn Engine.forget(mut e: Engine) {
+    e.funcs.retain({ f => !f.custom })
+    e.vars = []
+}
+
 pub fn Engine.close(mut e: Engine) needs { Mpc } { e.m.close() }
 
 priv fn is_constant(name: str) -> bool {

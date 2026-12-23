@@ -1,0 +1,65 @@
+namespace calc
+
+/// The financial functions, in the order of their buttons: compounding term, double-declining
+/// depreciation, future value, gross profit margin, periodic payment, present value, periodic
+/// interest rate, straight-line depreciation, sum-of-the-years'-digits depreciation, payment
+/// period.
+pub fn finance(mut m: Mp, which: u64, a: Vec<Num>) -> Num needs { Mpc } {
+    let one = m.int(1)
+    match which {
+        // log(fv / pv) / log(1 + rate)
+        0 => m.div(m.ln(m.div(a[1], a[2])), m.ln(m.add(a[0], one)))
+        // Each period takes 2 / life of what is left.
+        1 => {
+            let left = m.add_int(a[0], 0)
+            let part = m.int(0)
+            let n = a[2].to_i64()
+            if n <= 0 { return m.fail_with("Error: the number of periods must be positive") }
+            // What is left stops changing long before this.
+            for _ in 0..(if n < 100_000 { n } else { 100_000 }) {
+                let at = m.mark()
+                let x = m.div(m.mul_int(left, 2), a[1])
+                m.assign(part, x)
+                let y = m.sub(left, part)
+                m.assign(left, y)
+                m.release(at)
+            }
+            part
+        }
+        // pmt × ((1 + rate)ⁿ − 1) / rate
+        2 => m.div(m.mul(a[0], m.sub(m.pow(m.add(a[1], one), a[2]), one)), a[1])
+        // cost / (1 − margin)
+        3 => m.div(a[0], m.sub(one, a[1]))
+        // principal × rate / (1 − (1 + rate)⁻ⁿ)
+        4 => m.mul(a[0], m.div(a[1], m.sub(one, m.pow(m.add(a[1], one), m.neg(a[2])))))
+        // pmt × (1 − (1 + rate)⁻ⁿ) / rate
+        5 => m.mul(a[0], m.div(m.sub(one, m.pow(m.add(a[1], one), m.neg(a[2]))), a[1]))
+        // (fv / pv)^(1 / n) − 1
+        6 => m.sub(m.pow(m.div(a[0], a[1]), m.recip(a[2])), one)
+        // (cost − salvage) / life
+        7 => m.div(m.sub(a[0], a[1]), a[2])
+        // (cost − salvage) × (life − period + 1) / (life × (life + 1) / 2)
+        8 => {
+            let years = m.div_int(m.mul(a[2], m.add(a[2], one)), 2)
+            m.mul(m.sub(a[0], a[1]), m.div(m.add(m.sub(a[2], a[3]), one), years))
+        }
+        // log(1 + fv × rate / pmt) / log(1 + rate)
+        _ => m.div(m.ln(m.add(m.div(m.mul(a[1], a[2]), a[0]), one)), m.ln(m.add(a[2], one)))
+    }
+}
+
+/// A character's number: its Unicode code point, its UTF-8 bytes or its UTF-16 units. Only the
+/// first character counts, except in UTF-8, where up to eight bytes fit.
+pub fn char_code(s: str, how: u64) -> u64 {
+    if how == 1 {
+        let n: u64 = 0
+        for i in 0..s.len() { if i < 8 { n = n << 8 | s.byte(i).to_u64() } }
+        return n
+    }
+    let u: u32 = std.text.scalar_at(s, 0)
+    if how == 2 && u >= 0x10000 {
+        let v = u.to_u64() - 0x10000
+        return ((v >> 10) + 0xD800) << 16 | ((v & 0x3FF) + 0xDC00)
+    }
+    u.to_u64()
+}

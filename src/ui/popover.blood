@@ -1,0 +1,413 @@
+namespace calc
+
+// The variables and functions popovers. Each is made afresh when its button is pressed, so what
+// it lists is always current and nothing stays in memory while it is closed.
+
+pub struct Pop {
+    /// Listing functions rather than variables.
+    functions: bool = false
+    popover: u64 = 0
+    stack: u64 = 0
+    home: u64 = 0
+    list: u64 = 0
+    separator: u64 = 0
+    entry: u64 = 0
+    add: u64 = 0
+    error: u64 = 0
+    reveal: u64 = 0
+    count: u64 = 0
+    /// The pages behind the categories, in order.
+    pages: Vec<u64> = []
+    /// What each row of `list` stands for.
+    names: Vec<str> = []
+}
+
+priv const OPERATORS: [str; 9] = ["mod", "and", "nand", "or", "nor", "xor", "xnor", "nxor", "not"]
+priv const LETTERS: str = "x; y; z; u; v; w; a; b; c; d"
+
+@c_fn("calc_on_variables")
+pub fn on_variables(button: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            open_popover(mut w, button, false)
+            Then.Nothing
+        })
+    }
+}
+
+@c_fn("calc_on_functions")
+pub fn on_functions(button: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            open_popover(mut w, button, true)
+            Then.Nothing
+        })
+    }
+}
+
+priv fn open_popover(mut w: Win, button: u64, functions: bool) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    let b = Builder.new(if functions { markup_functions() } else { markup_variables() })
+    let p = Pop {
+        functions, popover: b.get("root"), stack: b.get("stack"), home: b.get("content"),
+        list: b.get(if functions { "custom_list" } else { "variable_list" }), separator: b.get("separator"),
+        entry: b.get("name_entry"), add: b.get("add_button"), error: b.get("error_label"),
+        count: b.get("add_arguments_button"),
+    }
+    p.reveal = Gtk.parent(p.error)
+    let categories = b.get(if functions { "built_in_list" } else { "constant_list" })
+    on(categories, c"row-activated", Gtk.cb_category().raw(), w.id)
+    on(p.list, c"row-activated", Gtk.cb_named().raw(), w.id)
+    on(p.entry, c"changed", Gtk.cb_name_edited().raw(), w.id)
+    on(p.entry, c"activate", Gtk.cb_name_done().raw(), w.id)
+    on(p.add, c"clicked", Gtk.cb_name_done().raw(), w.id)
+    if p.count != 0 {
+        Gtk.spin_range(p.count, 1.0, 10.0)
+        Gtk.spin_steps(p.count, 1.0, 1.0)
+    }
+    let seen = ""
+    let page: u64 = 0
+    if functions {
+        for f in BUILTINS {
+            if f.category == "" { continue }
+            if f.category != seen {
+                seen = f.category.clone()
+                page = add_category(mut p, categories, intl(seen), true)
+                on(page, c"row-activated", Gtk.cb_insert_named().raw(), w.id)
+            }
+            Gtk.list_append(page, item_row("<b>${f.name}</b>(${f.args})", false, false, 0))
+        }
+    } else {
+        for k in CONSTANTS {
+            if k.category != seen {
+                seen = k.category.clone()
+                page = add_category(mut p, categories, intl(seen), false)
+                Gtk.add_class(page, c"category-list")
+                on(page, c"row-activated", Gtk.cb_insert_named().raw(), w.id)
+            }
+            let row = Gtk.box_new(0, 0)
+            Gtk.box_append(row, Gtk.label_new(cs(intl(k.title))))
+            let symbol = Gtk.label_new(cs(k.symbol))
+            Gtk.halign(symbol, 2)
+            Gtk.hexpand(symbol, 1)
+            Gtk.add_class(symbol, c"dimmed")
+            Gtk.box_append(row, symbol)
+            Gtk.list_append(page, row)
+        }
+    }
+    w.pop = p
+    fill_names(mut w)
+    Gtk.menu_popover(button, w.pop.popover)
+    b.free()
+}
+
+/// A row leading to a page, and the page with its way back. Returns the page's list.
+priv fn add_category(mut p: Pop, categories: u64, title: str, scrolled: bool) -> u64 needs { Gtk, std.mem.Arena } {
+    let row = Gtk.box_new(0, 0)
+    Gtk.box_append(row, Gtk.label_new(cs(title)))
+    let forward = Gtk.image_new(c"go-next-symbolic")
+    Gtk.halign(forward, 2)
+    Gtk.hexpand(forward, 1)
+    Gtk.add_class(forward, c"forward-arrow")
+    Gtk.box_append(row, forward)
+    Gtk.list_append(categories, row)
+    let list = Gtk.list_new()
+    Gtk.list_selection(list, 0)
+    let back = Gtk.center_box_new()
+    Gtk.add_class(back, c"back-button")
+    Gtk.center_box_center(back, Gtk.label_new(cs(title)))
+    let arrow = Gtk.image_new(c"go-previous-symbolic")
+    Gtk.add_class(arrow, c"back-arrow")
+    Gtk.center_box_start(back, arrow)
+    Gtk.list_append(list, back)
+    let page = list
+    if scrolled {
+        page = Gtk.scrolled_new()
+        Gtk.scrolled_natural(page, 1)
+        Gtk.scrolled_max(page, 336)
+        Gtk.scrolled_policy(page, 2, 1)
+        Gtk.scrolled_child(page, list)
+    }
+    let _ = Gtk.stack_add(p.stack, page)
+    p.pages.push(page)
+    list
+}
+
+/// A name with its value or arguments, and buttons for what can be done to it.
+priv fn item_row(markup: str, edit: bool, delete: bool, id: u64) -> u64 needs { Gtk, Intl, std.mem.Arena } {
+    let row = Gtk.box_new(0, 2)
+    let label = Gtk.label_new(c"")
+    Gtk.label_markup(label, cs("\u{200E}$markup"))
+    Gtk.margins(label, 10)
+    Gtk.margin_end(label, 8)
+    Gtk.margin_top(label, 4)
+    Gtk.margin_bottom(label, 4)
+    Gtk.label_xalign(label, 0.0)
+    Gtk.hexpand(label, 1)
+    Gtk.label_wrap(label, 1)
+    Gtk.label_wrap_mode(label, 2)
+    Gtk.box_append(row, label)
+    if edit { add_tool(row, c"document-edit-symbolic", "Edit", Gtk.cb_edit_named().raw(), id) }
+    if delete { add_tool(row, c"user-trash-symbolic", "Delete", Gtk.cb_delete_named().raw(), id) }
+    row
+}
+
+priv fn add_tool(row: u64, icon: std.ffi.CStr, tip: str, f: u64, id: u64) needs { Gtk, Intl, std.mem.Arena } {
+    let b = Gtk.button_icon(icon)
+    Gtk.tooltip(b, cs(intl(tip)))
+    Gtk.button_frame(b, 0)
+    Gtk.halign(b, 2)
+    on(b, c"clicked", f, id)
+    Gtk.box_append(row, b)
+}
+
+/// List the user's functions; or `_`, `rand` and the user's variables.
+priv fn fill_names(mut w: Win) needs { Gtk, Mpc, Intl, std.mem.Arena } {
+    Gtk.list_clear(w.pop.list)
+    let names: Vec<str> = []
+    if w.pop.functions {
+        for f in w.pad.e.funcs { if f.custom { names.push(f.name.clone()) } }
+        names.sort()
+        for n in names {
+            for f in w.pad.e.funcs {
+                if f.name == n && f.custom {
+                    Gtk.list_append(w.pop.list, item_row("<b>$n</b>(${std.text.join(f.args, ";")})", true, true, w.id))
+                }
+            }
+        }
+        Gtk.show(w.pop.list, flag(names.len() > 0))
+        Gtk.show(w.pop.separator, flag(names.len() > 0))
+    } else {
+        for v in w.pad.e.vars { names.push(v.name.clone()) }
+        names.sort()
+        names.insert(0, "rand") ?? {}
+        names.insert(0, "_") ?? {}
+        for n in names {
+            let own = n != "_" && n != "rand"
+            let value = ""
+            let mark = w.pad.e.m.mark()
+            if n != "rand" && w.pad.e.variable(n) is .Some(x) { value = " = ${w.pad.f.text(mut w.pad.e.m, x)}" }
+            w.pad.e.m.release(mark)
+            Gtk.list_append(w.pop.list, item_row("<b>$n</b>$value", false, own, w.id))
+        }
+    }
+    w.pop.names = names
+}
+
+/// Which row of its list a widget is in.
+priv fn row_of(widget: u64) -> u64 needs { Gtk } {
+    let i = Gtk.row_index(Gtk.ancestor(widget, Gtk.row_type()))
+    if i < 0 { 1_000_000 } else { i.to_u64() }
+}
+
+/// Go to a category's page.
+@c_fn("calc_on_category")
+pub fn on_category(list: u64, row: u64, id: u64) {
+    provide { Gtk, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            Gtk.editable_set(w.pop.entry, c"")
+            show_error(w.pop, .None)
+            let i = row_of(row)
+            if i < w.pop.pages.len() { Gtk.stack_show(w.pop.stack, w.pop.pages[i]) }
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+priv fn index_in(v: Vec<u64>, x: u64) -> u64 {
+    for i in 0..v.len() { if v[i] == x { return i } }
+    0
+}
+
+priv fn among(v: [str], x: str) -> bool {
+    for s in v { if s == x { return true } }
+    false
+}
+
+priv fn finish(w: Win) needs { Gtk } {
+    Gtk.popover_down(w.pop.popover)
+    let _ = Gtk.grab_focus(w.ui.view)
+}
+
+/// Insert a built-in function or a constant; the first row goes back.
+@c_fn("calc_on_insert_named")
+pub fn on_insert_named(list: u64, row: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            let at = row_of(row)
+            if at == 0 {
+                Gtk.stack_show(w.pop.stack, w.pop.home)
+                return Then.Nothing
+            }
+            let visible = Gtk.stack_visible(w.pop.stack)
+            let page = index_in(w.pop.pages, visible)
+            let name = named_in(w.pop.functions, page, at - 1)
+            if w.pop.functions { w.pad.function(name, true) } else { w.pad.name(name) }
+            finish(w)
+            Then.Nothing
+        })
+    }
+}
+
+/// The `n`th name of the `page`th category.
+priv fn named_in(functions: bool, page: u64, n: u64) -> str {
+    let category = ""
+    let pages: u64 = 0
+    let at: u64 = 0
+    for i in 0..(if functions { BUILTINS.len() } else { CONSTANTS.len() }) {
+        let (c, name) = if functions { (BUILTINS[i].category, BUILTINS[i].name) } else { (CONSTANTS[i].category, CONSTANTS[i].symbol) }
+        if c != category {
+            category = c.clone()
+            pages += 1
+            at = 0
+        }
+        if pages == page + 1 && at == n { return name.clone() }
+        at += 1
+    }
+    ""
+}
+
+/// Insert one of the user's functions, or a variable.
+@c_fn("calc_on_named")
+pub fn on_named(list: u64, row: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            let i = row_of(row)
+            if i < w.pop.names.len() {
+                let name = w.pop.names[i].clone()
+                if w.pop.functions { w.pad.function(name, true) } else { w.pad.name(name) }
+                finish(w)
+            }
+            Then.Nothing
+        })
+    }
+}
+
+@c_fn("calc_on_edit_named")
+pub fn on_edit_named(button: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            let i = row_of(button)
+            if i < w.pop.names.len() {
+                let line = ""
+                for f in w.pad.e.funcs { if f.name == w.pop.names[i] && f.custom { line = f.line() } }
+                w.pad.clear()
+                w.pad.insert(line)
+                finish(w)
+            }
+            Then.Nothing
+        })
+    }
+}
+
+@c_fn("calc_on_delete_named")
+pub fn on_delete_named(button: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        // The list is filled again once the button being clicked is out of the way.
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            let i = row_of(button)
+            if i < w.pop.names.len() {
+                let name = w.pop.names[i].clone()
+                if w.pop.functions { w.pad.e.delete_function(name) } else { w.pad.e.delete_variable(name) }
+                let _ = Gtk.idle_add(Gtk.cb_fill_names().raw(), id)
+            }
+            settle(mut w)
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+@c_fn("calc_on_fill_names")
+pub fn on_fill_names(id: u64) -> i32 {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            fill_names(mut w)
+            std.hot.box_put(id, move w)
+        }
+        0
+    }
+}
+
+priv fn show_error(p: Pop, why: Option<str>) needs { Gtk, std.mem.Arena } {
+    if why is .Some(s) {
+        Gtk.add_class(p.entry, c"error")
+        Gtk.label_set(p.error, cs(s))
+        Gtk.revealer(p.reveal, 1)
+    } else {
+        Gtk.drop_class(p.entry, c"error")
+        Gtk.revealer(p.reveal, 0)
+    }
+}
+
+/// Spaces become `_`, and a name that cannot be used says why.
+@c_fn("calc_on_name_edited")
+pub fn on_name_edited(entry: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        if std.hot.try_box_take<Win>(id) is .Some(w) {
+            let s = Gtk.editable_get(entry).to_str() ?? ""
+            if s.contains(" ") {
+                let at = Gtk.editable_position(entry)
+                s = s.replace(" ", "_")
+                Gtk.editable_set(entry, cs(s))
+                Gtk.editable_set_position(entry, at)
+            }
+            let why = if s == "" { Option<str>.None } else { refusal(mut w, s) }
+            Gtk.sensitive(w.pop.add, flag(s != "" && why is .None))
+            show_error(w.pop, why)
+            std.hot.box_put(id, move w)
+        }
+    }
+}
+
+priv fn refusal(mut w: Win, name: str) -> Option<str> needs { Mpc, Intl } {
+    let low = std.text.lower(name)
+    let operator = among(OPERATORS, low) || low == intl("in") || low == intl("to")
+    let reserved = low == "_" || low == "rand"
+    for k in CONSTANTS { if k.symbol == name { reserved = true } }
+    let builtin = false
+    for f in BUILTINS { if f.name == name { builtin = true } }
+    let taken = false
+    for v in w.pad.e.vars { if v.name == name { taken = true } }
+    if w.pop.functions {
+        if reserved || taken { return .Some(intl("Can not use defined variable or constant names")) }
+        if builtin || operator { return .Some(intl("Can not use built-in function or operator names")) }
+    } else {
+        if w.pad.e.is_function(name) || operator { return .Some(intl("Can not use defined function or operator names")) }
+        if reserved { return .Some(intl("Can not use built-in variable or constant names")) }
+    }
+    let first = true
+    for c in name.chars() {
+        let u: u32 = c
+        let digit = u >= '0' && u <= '9'
+        if first && digit {
+            return .Some(intl(if w.pop.functions { "Function name can not start with a digit" } else { "Variable name can not start with a digit" }))
+        }
+        if !digit && !is_word_char(u) {
+            return .Some(intl(if w.pop.functions { "Function name can only contain digits, letters and underscores" } else { "Variable name can only contain digits, letters and underscores" }))
+        }
+        first = false
+    }
+    .None
+}
+
+/// Start a function's definition, or store the number shown.
+@c_fn("calc_on_name_done")
+pub fn on_name_done(widget: u64, id: u64) {
+    provide { Gtk, Mpc, Intl, std.mem.Arena } {
+        with_window(id, { w =>
+            let name = Gtk.editable_get(w.pop.entry).to_str() ?? ""
+            if name == "" || refusal(mut w, name) is .Some(_) { return Then.Nothing }
+            if w.pop.functions {
+                let n = Gtk.spin_get(w.pop.count).to_u64()
+                w.pad.clear()
+                w.pad.insert("$name(${LETTERS[0..3 * n - 2]})=")
+                finish(w)
+                return Then.Nothing
+            }
+            w.pad.store(name)
+            Gtk.editable_set(w.pop.entry, c"")
+            Gtk.sensitive(w.pop.add, 0)
+            fill_names(mut w)
+            Then.Nothing
+        })
+    }
+}

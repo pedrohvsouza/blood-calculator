@@ -1,0 +1,10 @@
+namespace calc
+
+pub struct Conv { root: u64 }
+
+priv fn convert_act(mut w: Win, name: str, v: u64) -> bool { false }
+priv fn convert_type(mut w: Win, s: str, replace: bool) {}
+priv fn wire_conversion(mut w: Win, b: Builder) {}
+priv fn set_category(mut w: Win, name: str) {}
+priv fn refresh_converter(mut w: Win) {}
+priv fn show_converter(mut w: Win, on: bool) {}

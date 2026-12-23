@@ -1,0 +1,6 @@
+namespace calc
+
+pub struct Prefs {}
+
+priv fn open_preferences(mut w: Win) {}
+priv fn show_preferences(w: Win) {}

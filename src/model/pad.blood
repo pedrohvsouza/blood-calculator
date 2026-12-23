@@ -362,7 +362,7 @@ pub fn Pad.is_result(p: Pad) -> bool {
 }
 
 /// Only a sign or a decimal point so far.
-priv fn is_unfinished(p: Pad) -> bool {
+pub fn Pad.is_unfinished(p: Pad) -> bool {
     let s = p.text.view_of()
     let from: u64 = if s.len() > 0 && (s[0] == '+' || s[0] == '-' || s[0] == 0x2212) { 1 } else { 0 }
     s.len() > 0 && (s.len() == from || (s.len() == from + 1 && s[from] == radix(p)))
@@ -434,7 +434,7 @@ pub fn Pad.set_base(mut p: Pad, base: i64) needs { Mpc, Intl } {
     p.f.base = base
     p.f.show_base = base
     p.reformat()
-    if !p.is_empty() && !p.is_result() && !is_unfinished(p) && x is .Some(v) { set_number_as_input(mut p, v) }
+    if !p.is_empty() && !p.is_result() && !p.is_unfinished() && x is .Some(v) { set_number_as_input(mut p, v) }
     p.e.m.release(mark)
 }
 
@@ -442,7 +442,7 @@ pub fn Pad.set_base(mut p: Pad, base: i64) needs { Mpc, Intl } {
 pub fn Pad.set_word(mut p: Pad, bits: u64) needs { Mpc, Intl } {
     if p.word == bits { return }
     p.word = bits
-    if bits == 64 || p.is_empty() || is_unfinished(p) { return }
+    if bits == 64 || p.is_empty() || p.is_unfinished() { return }
     let mark = p.e.m.mark()
     if p.number() is .Some(x) && !x.is_complex() && !p.e.m.is_float(x) {
         let neg = x.is_negative()
@@ -556,7 +556,7 @@ pub fn Pad.factorize(mut p: Pad) needs { Mpc, Intl } {
     if p.is_empty() { return }
     let mark = p.e.m.mark()
     let refused = true
-    if p.number() is .Some(x) && x.is_integer() && !is_unfinished(p) {
+    if p.number() is .Some(x) && x.is_integer() && !p.is_unfinished() {
         refused = false
         let parts = p.e.m.factors(x)
         let s = ""
@@ -595,9 +595,19 @@ pub fn Pad.toggle_bit(mut p: Pad, bit: u64) needs { Mpc, Intl } {
     p.e.m.release(mark)
 }
 
+/// Name the number shown, calculating it first if need be.
 pub fn Pad.store(mut p: Pad, name: str) needs { Mpc, Intl } {
+    if p.is_empty() {
+        p.status = intl("No sane value to store")
+        return
+    }
     let mark = p.e.m.mark()
-    if p.number() is .Some(x) { p.e.set_variable(name, x) } else { p.status = intl("No sane value to store") }
+    let x = p.number()
+    if x is .None {
+        p.solve()
+        if p.is_result() { x = p.number() }
+    }
+    if x is .Some(v) { p.e.set_variable(name, v) }
     p.e.m.release(mark)
 }
 
@@ -783,6 +793,11 @@ pub fn Pad.digit(mut p: Pad, d: u64) needs { Mpc } {
         .Super => superscript(d.to_i64())
         .Sub => std.text.from_scalar(0x2080 + d.to_u32())
     })
+}
+
+pub fn Pad.insert_number(mut p: Pad, x: Num) needs { Mpc } {
+    let s = p.f.text(mut p.e.m, x)
+    p.insert(s)
 }
 
 pub fn Pad.point(mut p: Pad) needs { Mpc } {
