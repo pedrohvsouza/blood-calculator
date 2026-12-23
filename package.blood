@@ -1,0 +1,16 @@
+Package {
+    name: "calc"
+    version: "0.1.0"
+    src: "src"
+    entry: "calc.main"
+    ffi: Ffi {
+        symbols: [
+            "mpc_*", "mpfr_*", "calc_*",
+            "g_*", "gtk_*", "gdk_*", "adw_*", "pango_*",
+            "nl_langinfo", "setlocale", "malloc", "free",
+        ]
+        linux: Link {
+            libs: ["adwaita-1", "gtk-4", "pango-1.0", "gio-2.0", "gobject-2.0", "glib-2.0", "mpc", "mpfr"]
+        }
+    }
+}
